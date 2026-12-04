@@ -50,3 +50,56 @@ def test_to_text_concise_limits_rows():
     assert "19" in concise and "20" not in concise.splitlines()[1:-1]
     assert concise.splitlines()[-1].startswith("50 rows")
     assert len(r.to_text("detailed").splitlines()) == 52
+
+
+ESCAPE_PAYLOAD = "SELECT E'\\''; COMMIT; CREATE TABLE analyst_demo.pwned(x int); --'"
+
+
+def _table_exists(url, name):
+    import psycopg
+    with psycopg.connect(url) as c:
+        return c.execute("SELECT to_regclass(%s)", (f"analyst_demo.{name}",)).fetchone()[0]
+
+
+@needs_db
+def test_e_string_escape_payload_is_rejected_and_writes_nothing(conn_ready, db_url):
+    with pytest.raises(Exception):
+        run_select(ESCAPE_PAYLOAD)
+    assert _table_exists(db_url, "pwned") is None
+
+
+@needs_db
+def test_server_rejects_multiple_statements_even_if_scanner_is_fooled(conn_ready, db_url):
+    # Bypass the scanner: the extended protocol must still refuse two statements.
+    import psycopg
+    from analyst import db
+    with psycopg.connect(db_url) as c:
+        with pytest.raises(psycopg.Error):
+            c.execute("SELECT 1; SELECT 2", prepare=True)
+    assert "prepare=True" in open(db.__file__).read()
+
+
+@needs_db
+def test_commit_cannot_reopen_a_writable_session(conn_ready, db_url):
+    import psycopg
+    opts = "-c default_transaction_read_only=on"
+    with psycopg.connect(db_url, options=opts, autocommit=True) as c:
+        with pytest.raises(psycopg.Error):
+            c.execute("CREATE TABLE analyst_demo.pwned2(x int)")
+    assert _table_exists(db_url, "pwned2") is None
+
+
+@needs_db
+def test_set_config_does_not_leak_between_calls(conn_ready):
+    run_select("SELECT set_config('statement_timeout', '0', true)")
+    assert run_select("SELECT current_setting('statement_timeout')").rows == [("30s",)]
+    # A single statement cannot lift its own timeout: it starts under the 30s limit.
+
+
+def test_scanner_understands_strings_dollar_quotes_and_comments():
+    from analyst.db import validate_select
+    validate_select("SELECT 'a;b', $$x;y$$, $t$ ; $t$, \"c;d\" /* ; /* n */ ; */ -- ;")
+    validate_select("SELECT E'it\\'s; fine'")
+    for bad in ("SELECT E'a\\\\'; DROP TABLE x", "SELECT $$a$$; SELECT 2", "SELECT 'a"):
+        with pytest.raises(ValueError):
+            validate_select(bad)

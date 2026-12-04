@@ -23,52 +23,60 @@ def seeded(db_url, demo_profile):
     load_demo_schema(db_url)
     metrics.configure(demo_profile)
     now = datetime.now(timezone.utc)
-    ws = []
     with psycopg.connect(db_url, autocommit=True) as conn:
         conn.execute("SET search_path = analyst_demo")
 
-        def add(team, internal=False, wid=None):
-            wid = wid or uuid.uuid4()
+        def account(internal=False, aid=None):
+            aid = aid or uuid.uuid4()
             conn.execute(
-                "INSERT INTO workspaces (id, team, is_internal) VALUES (%s, %s, %s)",
-                (wid, team, internal),
+                "INSERT INTO accounts (account_id, is_internal) VALUES (%s, %s)", (aid, internal)
             )
-            return wid
+            return aid
 
-        a = [add("A") for _ in range(6)]
-        b = [add("B") for _ in range(2)]
-        internal = add("A", internal=True)
-        extra = add("A", wid=EXTRA)
-        ws = a + b
-        for w in ws + [internal, extra]:
+        def event(aid, name, version=None, props="{}", at=None):
             conn.execute(
-                "INSERT INTO notes (workspace_id, edited_at) VALUES (%s, %s)",
-                (w, now - timedelta(days=1)),
+                "INSERT INTO events (event, account_id, app_version, properties, occurred_at)"
+                " VALUES (%s, %s, %s, %s::jsonb, %s)",
+                (name, aid, version, props, at or now),
             )
-        for w, st in zip(ws, ["paid", "paid", "failed", "paid", "new", "new", "paid", "failed"]):
-            conn.execute("INSERT INTO orders (workspace_id, status) VALUES (%s, %s)", (w, st))
-        conn.execute("INSERT INTO orders (workspace_id, status) VALUES (%s, 'paid')", (internal,))
-        for code in (200, 200, 500, 502):
+
+        a = [account() for _ in range(6)]
+        b = [account() for _ in range(2)]
+        internal = account(internal=True)
+        extra = account(aid=EXTRA)
+        users = a + b
+        for n, w in enumerate(users):
             conn.execute(
-                "INSERT INTO api_requests (workspace_id, endpoint, status_code) VALUES (%s, '/save', %s)",
-                (a[0], code),
-            )
-        for ver, kind in (("1.0", "friction"), ("1.0", "ok"), ("1.1", "ok")):
-            conn.execute(
-                "INSERT INTO ui_events (workspace_id, name, kind, app_version) VALUES (%s, 'tap', %s, %s)",
-                (a[0], kind, ver),
+                "INSERT INTO workspaces (workspace_key, owner_account_id, team_id)"
+                " VALUES (%s, %s, %s)", (f"ws{n}", w, "A" if n < 6 else "B"),
             )
         conn.execute(
-            "INSERT INTO ui_events (workspace_id, name, app_version, created_at) VALUES (%s, 'old_event', '1.0', %s)",
-            (a[0], now - timedelta(days=3)),
+            "INSERT INTO workspaces (workspace_key, owner_account_id, team_id)"
+            " VALUES ('wsi', %s, 'A'), ('wse', %s, 'A')", (internal, extra),
         )
-    return ws
+        for w in users + [internal, extra]:
+            event(w, "note_edited", at=now - timedelta(days=1))
+        for w, st in zip(users, ["paid", "paid", "failed", "paid", "new", "new", "paid", "failed"]):
+            conn.execute(
+                "INSERT INTO orders (account_id, amount, status) VALUES (%s, 10, %s)", (w, st)
+            )
+        conn.execute(
+            "INSERT INTO orders (account_id, amount, status) VALUES (%s, 10, 'paid')", (internal,)
+        )
+        for code in (500, 502, 500):
+            event(a[0], "api_request_failed",
+                  props='{"endpoint": "/save", "status": %d}' % code)
+        event(internal, "api_request_failed", props='{"endpoint": "/save", "status": 500}')
+        for ver, name in (("1.0", "friction"), ("1.0", "tap"), ("1.1", "tap")):
+            event(a[0], name, version=ver)
+        event(a[0], "old_event", version="1.0", at=now - timedelta(days=3))
+    return users
 
 
 @needs_db
 def test_weekly_active_excludes_internal_and_extra_ids(seeded):
     rows = dict_rows(run_metric("weekly_active", weeks=2))
-    assert sum(r["active_workspaces"] for r in rows) == 8
+    assert sum(r["active_accounts"] for r in rows) == 8
 
 
 @needs_db
@@ -80,10 +88,11 @@ def test_orders_exclude_internal(seeded):
 @needs_db
 def test_failures_friction_and_stopped(seeded):
     f = dict_rows(run_metric("endpoint_failures"))
-    assert f[0]["endpoint"] == "/save" and f[0]["failures"] == 2 and f[0]["requests"] == 4
+    assert [(r["endpoint"], r["status"], r["failures"]) for r in f] == [
+        ("/save", "500", 2), ("/save", "502", 1)]
     fr = {r["app_version"]: r["friction_pct"] for r in dict_rows(run_metric("friction_by_version"))}
     assert float(fr["1.0"]) == pytest.approx(33.3, abs=0.1) and float(fr["1.1"]) == 0
-    stopped = [r["name"] for r in dict_rows(run_metric("events_stopped", hours=24))]
+    stopped = [r["event"] for r in dict_rows(run_metric("events_stopped", hours=36))]
     assert stopped == ["old_event"]
 
 
@@ -102,6 +111,15 @@ def test_params_are_typed_and_validated(seeded):
         run_metric("weekly_active", bogus=1)
     with pytest.raises(ValueError):
         run_metric("nope")
+
+
+def test_suppression_ignores_null_and_non_numeric(demo_profile):
+    from analyst.db import QueryResult
+    from analyst.metrics import NamedQuery, _suppress
+
+    q = NamedQuery("x", "d", "", sensitive=["workspaces"])
+    r = _suppress(QueryResult(["workspaces"], [(None,), ("n/a",), (9,), (3,)]), q, demo_profile)
+    assert r.rows == [(None, False), ("n/a", False), (9, False), (None, True)]
 
 
 @needs_db

@@ -36,94 +36,127 @@ class QueryResult:
         return "\n".join(lines + [total])
 
 
-def _strip_comments(sql: str) -> str:
-    """Remove -- and /* */ comments, keeping quoted text intact."""
-    out: list[str] = []
-    i, n = 0, len(sql)
+_DOLLAR = re.compile(r"\$([A-Za-z_]\w*)?\$")
+_IDENT_CHAR = re.compile(r"\w")
+
+
+def _tokenize(sql: str) -> list[tuple[str, str]]:
+    """Split SQL into ("code" | "string" | "comment", text) tokens.
+
+    Understands '' and E'' (backslash escapes) strings, "" identifiers,
+    dollar-quoting, -- comments and nested /* */ comments.
+    """
+    tokens: list[tuple[str, str]] = []
+    code_start = i = 0
+    n = len(sql)
+
+    def flush(end: int) -> None:
+        if end > code_start:
+            tokens.append(("code", sql[code_start:end]))
+
     while i < n:
         c = sql[i]
-        if c in "'\"":
+        if c == "'" or c == '"':
+            escapes = (
+                c == "'"
+                and i > 0
+                and sql[i - 1] in "eE"
+                and (i < 2 or not _IDENT_CHAR.match(sql[i - 2]))
+            )
             j = i + 1
-            while j < n:
-                if sql[j] == c:
+            while True:
+                if j >= n:
+                    raise ValueError("unterminated quoted text")
+                if escapes and sql[j] == "\\":
+                    j += 2
+                elif sql[j] == c:
                     if j + 1 < n and sql[j + 1] == c:
                         j += 2
-                        continue
-                    break
-                j += 1
-            out.append(sql[i : j + 1])
-            i = j + 1
+                    else:
+                        break
+                else:
+                    j += 1
+            flush(i)
+            tokens.append(("string", sql[i : j + 1]))
+            i = code_start = j + 1
+        elif c == "$" and (m := _DOLLAR.match(sql, i)) and not (
+            i > 0 and _IDENT_CHAR.match(sql[i - 1])
+        ):
+            j = sql.find(m.group(0), m.end())
+            if j < 0:
+                raise ValueError("unterminated dollar-quoted text")
+            flush(i)
+            tokens.append(("string", sql[i : j + len(m.group(0))]))
+            i = code_start = j + len(m.group(0))
         elif sql.startswith("--", i):
             j = sql.find("\n", i)
-            i = n if j < 0 else j
+            j = n if j < 0 else j
+            flush(i)
+            tokens.append(("comment", sql[i:j]))
+            i = code_start = j
         elif sql.startswith("/*", i):
-            j = sql.find("*/", i + 2)
-            if j < 0:
-                raise ValueError("unterminated comment")
-            out.append(" ")
-            i = j + 2
-        else:
-            out.append(c)
-            i += 1
-    return "".join(out)
-
-
-def _has_inner_semicolon(sql: str) -> bool:
-    i, n = 0, len(sql)
-    while i < n:
-        c = sql[i]
-        if c in "'\"":
-            j = i + 1
-            while j < n:
-                if sql[j] == c:
-                    if j + 1 < n and sql[j + 1] == c:
-                        j += 2
-                        continue
-                    break
-                j += 1
-            i = j + 1
-        elif c == ";":
-            return True
+            depth, j = 1, i + 2
+            while depth:
+                if j >= n:
+                    raise ValueError("unterminated comment")
+                if sql.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif sql.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            flush(i)
+            tokens.append(("comment", sql[i:j]))
+            i = code_start = j
         else:
             i += 1
-    return False
+    flush(n)
+    return tokens
 
 
-def validate_select(sql: str) -> str:
-    """Return the comment-free statement or raise ValueError."""
-    cleaned = _strip_comments(sql).strip()
-    while cleaned.endswith(";"):
-        cleaned = cleaned[:-1].rstrip()
-    if not cleaned:
+def validate_select(sql: str) -> list[tuple[str, str]]:
+    """Return comment-free tokens of a single SELECT/WITH or raise ValueError."""
+    tokens = [(k, t if k != "comment" else " ") for k, t in _tokenize(sql)]
+    while tokens and (
+        (tokens[-1][0] == "code" and not tokens[-1][1].strip(" \t\r\n;"))
+        or tokens[-1][0] == "comment"
+    ):
+        tokens.pop()
+    if tokens and tokens[-1][0] == "code":
+        tokens[-1] = ("code", tokens[-1][1].rstrip(" \t\r\n;"))
+    tokens = [(k, t) for k, t in tokens if t]
+    code = "".join(t for k, t in tokens if k == "code")
+    if not code.strip() and not any(k == "string" for k, _ in tokens):
         raise ValueError("empty statement")
-    if _has_inner_semicolon(cleaned):
+    if ";" in code:
         raise ValueError("only a single statement is allowed")
-    m = re.match(r"(?is)(explain\s+)?(select|with)\b", cleaned)
-    if not m:
+    if not re.match(r"(?is)\s*(explain\s+)?(select|with)\b", code):
         raise ValueError("only SELECT or WITH statements are allowed")
-    return cleaned
+    return tokens
 
 
 _NAMED = re.compile(r"(?<![:\w]):([A-Za-z_]\w*)")
 
 
-def _bind_named(sql: str) -> str:
-    """Convert ``:name`` markers (outside quotes) to psycopg ``%(name)s``."""
-    parts = re.split(r"('(?:[^']|'')*'|\"(?:[^\"]|\"\")*\")", sql)
-    for k in range(0, len(parts), 2):
-        parts[k] = _NAMED.sub(r"%(\1)s", parts[k].replace("%", "%%"))
-    for k in range(1, len(parts), 2):
-        parts[k] = parts[k].replace("%", "%%")
-    return "".join(parts)
+def _bind_named(tokens: list[tuple[str, str]]) -> str:
+    """Convert ``:name`` markers in code to psycopg ``%(name)s``; escape ``%``."""
+    out = []
+    for kind, text in tokens:
+        text = text.replace("%", "%%")
+        out.append(_NAMED.sub(r"%(\1)s", text) if kind == "code" else text)
+    return "".join(out)
 
 
 def run_select(sql: str, params: dict | None = None, row_cap: int = 200) -> QueryResult:
     """Run one SELECT/WITH statement in a read-only transaction."""
-    cleaned = validate_select(sql)
+    tokens = validate_select(sql)
     if "url" not in _state:
         raise RuntimeError("analyst.db.configure() has not been called")
-    statement = _bind_named(cleaned)
-    with psycopg.connect(_state["url"]) as conn:
+    statement = _bind_named(tokens)
+    # Read-only and timeout are also set at connection level so they survive a
+    # COMMIT; the server rejects multiple statements because the call is prepared.
+    options = "-c default_transaction_read_only=on -c statement_timeout=30000"
+    with psycopg.connect(_state["url"], options=options) as conn:
         with conn.cursor() as cur:
             cur.execute("SET TRANSACTION READ ONLY")
             cur.execute("SET LOCAL statement_timeout = '30s'")
@@ -132,7 +165,7 @@ def run_select(sql: str, params: dict | None = None, row_cap: int = 200) -> Quer
                     pgsql.Identifier(_state["schema"])
                 )
             )
-            cur.execute(statement, params or {})
+            cur.execute(statement, params or {}, prepare=True)
             columns = [d.name for d in cur.description or []]
             fetched = cur.fetchmany(row_cap + 1)
         conn.rollback()

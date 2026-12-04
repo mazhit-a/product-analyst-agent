@@ -1,6 +1,7 @@
 """Named, parameterised metric queries defined by the profile."""
 
 import re
+from decimal import Decimal
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -62,6 +63,7 @@ def load_metrics(profile: Profile) -> dict[str, NamedQuery]:
     for path in sorted((profile.root / "queries").glob("*.sql")):
         text = path.read_text(encoding="utf-8")
         header = _parse_header(text)
+        # internal_filter is trusted operator SQL from the profile, not user input.
         sql = text.replace("{internal_filter}", f"({profile.db.internal_filter})")
         queries[path.stem] = NamedQuery(
             name=path.stem,
@@ -121,7 +123,7 @@ def _suppress(result: db.QueryResult, query: NamedQuery, profile: Profile) -> db
         row = list(row)
         hit = False
         for i, minimum in idx.items():
-            if row[i] is None or row[i] < minimum:
+            if isinstance(row[i], (int, float, Decimal)) and row[i] < minimum:
                 row[i] = None
                 hit = True
         rows.append(tuple(row + [hit]))
