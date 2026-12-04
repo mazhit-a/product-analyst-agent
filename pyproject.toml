@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "product-analyst-agent"
+version = "0.1.0"
+description = "Self-hosted AI product analyst for software teams"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic",
+    "python-telegram-bot[job-queue]>=21,<22",
+    "psycopg[binary]>=3.2",
+    "httpx",
+    "pydantic>=2",
+    "pydantic-settings",
+    "PyYAML",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio"]
+
+[project.scripts]
+analyst = "analyst.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["analyst*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["needs_db: requires ANALYST_TEST_DATABASE_URL (skipped when unset)"]

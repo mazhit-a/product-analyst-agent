@@ -1,0 +1,39 @@
+import shutil
+from pathlib import Path
+
+import pytest
+
+from analyst.profile import ProfileError, load_profile
+from analyst.settings import Settings
+
+DEMO = Path(__file__).resolve().parent.parent / "examples" / "demo-profile"
+
+
+def test_demo_profile_loads():
+    p = load_profile(DEMO)
+    assert p.db.schema == "analyst_demo"
+    assert p.privacy.sensitive_groups == {"workspaces": 5}
+    assert p.github.repos == ["acme/notes"]
+    assert "product.md" in p.prompt_files and p.metrics_md
+
+
+def test_profile_validation_errors_are_specific(tmp_path):
+    shutil.copytree(DEMO, tmp_path / "p")
+    f = tmp_path / "p" / "profile.toml"
+    f.write_text(f.read_text().replace("monthly_usd = 50.0", 'monthly_usd = "x"'))
+    with pytest.raises(ProfileError) as e:
+        load_profile(tmp_path / "p")
+    assert "profile.toml" in str(e.value) and "budget.monthly_usd" in str(e.value)
+
+
+def test_missing_profile_names_file(tmp_path):
+    with pytest.raises(ProfileError, match="profile.toml"):
+        load_profile(tmp_path)
+
+
+def test_settings_parse_comma_separated_ids(monkeypatch):
+    monkeypatch.setenv("ANALYST_CHAT_IDS", "-100123, 42")
+    monkeypatch.setenv("ANALYST_ALLOWED_USER_IDS", "7")
+    s = Settings(_env_file=None)
+    assert s.chat_ids == [-100123, 42] and s.allowed_user_ids == [7]
+    assert str(s.profile_dir) == "/profile" and s.eval_anthropic_api_key is None

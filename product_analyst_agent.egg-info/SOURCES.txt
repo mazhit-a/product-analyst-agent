@@ -1,0 +1,15 @@
+README.md
+pyproject.toml
+analyst/__init__.py
+analyst/profile.py
+analyst/scrub.py
+analyst/settings.py
+product_analyst_agent.egg-info/PKG-INFO
+product_analyst_agent.egg-info/SOURCES.txt
+product_analyst_agent.egg-info/dependency_links.txt
+product_analyst_agent.egg-info/entry_points.txt
+product_analyst_agent.egg-info/requires.txt
+product_analyst_agent.egg-info/top_level.txt
+tests/test_generic.py
+tests/test_profile.py
+tests/test_scrub.py
