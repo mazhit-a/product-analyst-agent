@@ -194,6 +194,11 @@ transcript review whose failures become eval tasks.
   metrics, segments to contact, open gaps, agent quality.
 - **Answers:** direct answer, evidence, caveats, optional actions.
 
+Messages are written for a phone screen: emoji-labelled sections in bold, bullets
+instead of tables, about 1,200 characters for an alert or answer. The model writes
+Markdown; the Telegram adapter converts it to Telegram's HTML subset (tables become
+bullet lines) and falls back to plain text if Telegram rejects the markup.
+
 ### Behaviour principles (engine prompt)
 
 Connect findings to user impact and decisions; prefer `db_metric`; state sample

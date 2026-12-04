@@ -12,7 +12,8 @@ from datetime import datetime, timedelta
 from typing import Callable, Protocol
 
 from telegram import LinkPreviewOptions, Update
-from telegram.constants import MessageEntityType
+from telegram.constants import MessageEntityType, ParseMode
+from telegram.error import BadRequest
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -24,7 +25,14 @@ from telegram.ext import (
 
 from analyst._db import utc
 from analyst.budget import Budget, month_key
-from analyst.format import StatusData, format_status, monitor_health_lines, split_message
+from analyst.format import (
+    StatusData,
+    format_status,
+    monitor_health_lines,
+    split_message,
+    strip_markdown,
+    to_telegram_html,
+)
 from analyst.harness.base import RunRequest
 from analyst.memory import Memory
 from analyst.runs import RunRecorder
@@ -142,16 +150,21 @@ class TelegramAdapter:
     async def _send(self, bot, chat_id: int, text: str, reply_to: int | None) -> list[int]:
         text = outgoing_filter(text, self.deps.profile)
         ids: list[int] = []
-        for chunk in split_message(text):
+        # Split the Markdown first (headroom for tags), then convert each chunk, so a
+        # chunk boundary never cuts through an HTML tag.
+        for chunk in split_message(text, limit=3500):
             chunk = outgoing_filter(chunk, self.deps.profile)
             if not chunk.strip():
                 continue
-            msg = await bot.send_message(
-                chat_id=chat_id,
-                text=chunk,
-                reply_to_message_id=reply_to,
-                link_preview_options=_NO_PREVIEW,
-            )
+            kw = dict(chat_id=chat_id, reply_to_message_id=reply_to,
+                      link_preview_options=_NO_PREVIEW)
+            try:
+                msg = await bot.send_message(text=to_telegram_html(chunk),
+                                             parse_mode=ParseMode.HTML, **kw)
+            except BadRequest as exc:
+                # Telegram rejected the markup ("can't parse entities"): send plain text.
+                log.warning("formatted send rejected, sending plain text: %s", exc.message)
+                msg = await bot.send_message(text=strip_markdown(chunk), **kw)
             ids.append(msg.message_id)
         return ids
 

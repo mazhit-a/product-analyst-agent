@@ -428,3 +428,30 @@ async def test_status_shows_monitor_health(adapter, memory):
     assert "Monitors: 1 ok, 1 failing" in text
     assert "b: 4 failed passes in a row, last success 2026-03-10T10:00" in text
     assert "connection refused" in text
+
+
+async def test_reply_is_sent_as_telegram_html(adapter, fake_harness):
+    from telegram.constants import ParseMode
+
+    fake_harness.text = "**Headline** & <x>\n- item"
+    c = ctx()
+    await adapter.on_message(msg("q"), c)
+    sent = c.bot.sent[0]
+    assert sent["parse_mode"] == ParseMode.HTML
+    assert sent["text"] == "<b>Headline</b> &amp; &lt;x&gt;\n• item"
+
+
+async def test_rejected_markup_falls_back_to_plain_text(adapter, fake_harness):
+    from telegram.error import BadRequest
+
+    class RejectingBot(FakeBot):
+        async def send_message(self, **kw):
+            if kw.get("parse_mode"):
+                raise BadRequest("Can't parse entities")
+            return await super().send_message(**kw)
+
+    fake_harness.text = "**Headline**"
+    c = ctx(RejectingBot())
+    await adapter.on_message(msg("q"), c)
+    assert len(c.bot.sent) == 1 and c.bot.sent[0]["text"] == "Headline"
+    assert "parse_mode" not in c.bot.sent[0]
