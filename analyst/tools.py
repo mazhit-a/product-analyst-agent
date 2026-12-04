@@ -76,10 +76,10 @@ class Tool:
         if isinstance(exc, TypeError) and "argument" in str(exc):
             props = ", ".join(self.input_schema.get("properties", {}))
             required = ", ".join(self.input_schema.get("required", [])) or "none"
-            message = f"invalid arguments for {self.name} ({exc})"
+            label = f"invalid arguments for {self.name}"
             next_step = f"use only these arguments: {props}; required: {required}."
         else:
-            message = f"{type(exc).__name__}: {exc}".strip()
+            label = type(exc).__name__
             next_step = None
             if self.hint is not None:
                 try:
@@ -89,6 +89,15 @@ class Tool:
             next_step = next_step or (
                 "check the arguments against the tool description and try a different call."
             )
+        detail = str(exc).strip()
+        if self.untrusted:
+            # Exception text from these tools can echo row data, log lines or code.
+            parts = [f"ERROR: {label}"]
+            if detail:
+                parts.append(wrap_untrusted(detail))
+            parts.append(f"Try next: {neutralise(next_step)}")
+            return "\n".join(parts)
+        message = f"{label}: {detail}" if detail else label
         return neutralise(f"ERROR: {message}\nTry next: {next_step}")
 
 

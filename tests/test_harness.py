@@ -321,6 +321,25 @@ def test_refusal_ends_run_cleanly(harness, fake_client, recorder):
     assert recorder.get(r.run_id).stop_reason == "refusal"
 
 
+def test_max_tokens_marks_incomplete(harness, fake_client, recorder):
+    fake_client.script = [text_msg("partial answer", stop="max_tokens")]
+    r = harness.run(RunRequest("question", "q"))
+    assert r.stopped_early and r.stop_reason == "max_tokens"
+    assert "partial answer" in r.text and "may be incomplete" in r.text
+    assert recorder.get(r.run_id).stop_reason == "max_tokens"
+
+
+def test_base_exception_still_closes_run_record(harness, fake_client, recorder):
+    def interrupt():
+        raise KeyboardInterrupt
+    fake_client.next_message = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        harness.run(RunRequest("question", "q"))
+    rec = recorder.recent(1)[0]
+    assert rec.finished_at and rec.stop_reason == "interrupted"
+    assert "KeyboardInterrupt" in rec.error
+
+
 def test_unknown_kind_rejected(harness):
     with pytest.raises(ValueError):
         harness.run(RunRequest("chitchat", "x"))
@@ -397,3 +416,32 @@ def test_real_sdk_runner_refusal(config, demo_profile, budget, recorder):
         RunRequest("question", "q"))
     assert len(requests) == 1 and "declined" in r.text.lower()
     assert recorder.get(r.run_id).stop_reason == "refusal"
+
+
+def test_real_sdk_runner_iteration_limit_skips_final_tool_calls(demo_profile, budget, recorder,
+                                                                mem_path, config):
+    """The SDK runner runs the last turn's tools before checking max_iterations;
+    the harness must stop first so a side-effecting tool is not executed unseen."""
+    requests = []
+    record = {"kind": "finding", "category": "c", "summary": "side effect", "evidence": "e"}
+
+    def handler(req):
+        body = json.loads(req.content)
+        requests.append(body)
+        n = len(requests)
+        return httpx2.Response(200, json={
+            "id": f"m{n}", "type": "message", "role": "assistant", "model": body["model"],
+            "content": [{"type": "tool_use", "id": f"t{n}", "name": "memory_record",
+                         "input": record}],
+            "stop_reason": "tool_use", "stop_sequence": None,
+            "usage": {"input_tokens": 100, "output_tokens": 10}})
+
+    client = Anthropic(api_key="test", max_retries=0,
+                       http_client=httpx2.Client(transport=httpx2.MockTransport(handler)))
+    r = SdkHarness(config, demo_profile, budget, recorder, client).run(
+        RunRequest("followup", "x"))
+    limit = config.limits["followup"].max_iterations
+    assert len(requests) == limit
+    assert r.stopped_early and r.stop_reason == "max_iterations"
+    assert len(r.tools_called) == limit - 1
+    assert len(Memory(mem_path).search_findings("side effect", 50)) == limit - 1

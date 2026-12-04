@@ -171,6 +171,8 @@ class SdkHarness:
                 tool_errors=tool_errors, stop_reason=stop_reason, error=error,
             )
 
+        error: str | None = None
+        text = ""
         try:
             runner = self.client.beta.messages.tool_runner(
                 **self.request_kwargs(req, limits, effort, sdk_tools)
@@ -200,28 +202,33 @@ class SdkHarness:
                 close = getattr(runner, "close", None)
                 if close is not None:
                     close()
-        except Exception as exc:
-            stop_reason = stop_reason or "error"
-            finish(f"{type(exc).__name__}: {exc}"[:1000])
-            raise
 
-        if stop_reason is None:
-            if last_stop == "tool_use":
-                # The runner ended with tool calls pending (its own iteration cap).
-                stop_reason, stopped_early = "max_iterations", True
+            if stop_reason is None:
+                if last_stop == "tool_use":
+                    # The runner ended with tool calls pending (its own iteration cap).
+                    stop_reason, stopped_early = "max_iterations", True
+                else:
+                    stop_reason = last_stop or "end_turn"
+                    # Cut off by the output token limit: the answer is truncated.
+                    stopped_early = stop_reason == "max_tokens"
+
+            if stop_reason == "refusal":
+                text = DECLINED_TEXT
+            elif stopped_early:
+                which = {"cost_limit": "cost limit", "max_iterations": "step limit"}.get(
+                    stop_reason, "output length limit")
+                note = (f"(I stopped at this run's {which} before finishing; "
+                        "this may be incomplete. Ask me to continue on a narrower question.)")
+                text = f"{last_text}\n\n{note}" if last_text else note
             else:
-                stop_reason = last_stop or "end_turn"
-
-        if stop_reason == "refusal":
-            text = DECLINED_TEXT
-        elif stopped_early:
-            which = "cost" if stop_reason == "cost_limit" else "step"
-            note = (f"(I stopped at this run's {which} limit before finishing; "
-                    "this may be incomplete. Ask me to continue on a narrower question.)")
-            text = f"{last_text}\n\n{note}" if last_text else note
-        else:
-            text = last_text
-        finish()
+                text = last_text
+        except BaseException as exc:
+            # Includes KeyboardInterrupt/cancellation: the run record is always closed.
+            stop_reason = stop_reason or ("error" if isinstance(exc, Exception) else "interrupted")
+            error = f"{type(exc).__name__}: {exc}"[:1000]
+            raise
+        finally:
+            finish(error)
         return RunResult(
             text=outgoing_filter(text, self.profile),
             cost_usd=cost,
