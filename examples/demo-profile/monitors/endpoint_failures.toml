@@ -1,0 +1,10 @@
+name = "endpoint_failures"
+metric = "endpoint_failures"
+when = "failures >= 4"
+severity = "urgent"
+fingerprint = "endpoint:{endpoint}:{status}"
+cooldown = "24h"
+headline = "{failures} failed requests to {endpoint} (status {status}) in the last day"
+
+[params]
+days = 1

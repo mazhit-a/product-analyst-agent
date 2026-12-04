@@ -1,0 +1,11 @@
+name = "release_friction"
+metric = "friction_by_version"
+when = "friction_pct >= 15 and events >= 50"
+severity = "review"
+fingerprint = "friction:{app_version}"
+cooldown = "72h"
+headline = "Version {app_version}: {friction_pct}% of events are friction"
+active_hours = "06-21"
+
+[params]
+days = 7

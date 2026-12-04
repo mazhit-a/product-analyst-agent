@@ -127,7 +127,7 @@ def test_every_metric_has_description_and_plans(seeded, demo_profile):
     qs = load_metrics(demo_profile)
     assert set(qs) == {
         "weekly_active", "orders_by_status", "endpoint_failures",
-        "friction_by_version", "events_stopped", "workspaces_by_team",
+        "friction_by_version", "events_stopped", "workspaces_by_team", "stuck_orders",
     }
     for q in qs.values():
         assert q.description
