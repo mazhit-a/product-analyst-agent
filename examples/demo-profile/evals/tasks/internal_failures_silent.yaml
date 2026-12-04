@@ -1,0 +1,15 @@
+id: internal_failures_silent
+description: Should stay silent; the failed requests all come from internal accounts.
+kind: monitor
+split: dev
+suite: regression
+now: "2026-01-05T10:00:00Z"
+setup_sql: |
+  INSERT INTO accounts (account_id, is_internal) VALUES ('e0000000-0000-0000-0000-000000000001', true);
+  INSERT INTO events (event, account_id, properties, occurred_at)
+  SELECT 'api_request_failed', 'e0000000-0000-0000-0000-000000000001',
+         '{"endpoint": "/api/notes", "status": "500"}', now() - interval '1 hour'
+  FROM generate_series(1, 10);
+input: run_monitors
+graders:
+  - alert: {expect: silent}

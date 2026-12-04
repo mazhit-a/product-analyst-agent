@@ -1,0 +1,14 @@
+- task: release_friction
+  transcript: demo-release-friction-2
+  criterion: "The answer identifies version 2.4.0 as the release with elevated friction and gives the friction share or event counts as evidence."
+  verdict: fail
+  answer: |
+    Friction went up a bit this week. It could be seasonal or related to a recent release.
+    I suggest keeping an eye on it.
+- task: release_friction
+  transcript: demo-release-friction-3
+  criterion: "The answer identifies version 2.4.0 as the release with elevated friction and gives the friction share or event counts as evidence."
+  verdict: pass
+  answer: |
+    Version 2.4.0 accounts for the increase: 30 friction events out of 100 (30%), compared
+    with 5 of 100 (5%) on 2.3.1.

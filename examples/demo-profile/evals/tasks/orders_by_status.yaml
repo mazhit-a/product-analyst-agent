@@ -1,0 +1,29 @@
+id: orders_by_status
+description: Metric question answered from a named metric; the numbers must match a reference query.
+kind: question
+split: dev
+suite: regression
+setup_sql: |
+  INSERT INTO accounts (account_id) VALUES
+    ('a0000000-0000-0000-0000-000000000001'),
+    ('a0000000-0000-0000-0000-000000000002');
+  INSERT INTO accounts (account_id, is_internal) VALUES ('a0000000-0000-0000-0000-0000000000ff', true);
+  INSERT INTO orders (account_id, status, amount, created_at)
+  SELECT 'a0000000-0000-0000-0000-000000000001', 'paid', 20, now() - interval '3 days'
+  FROM generate_series(1, 12);
+  INSERT INTO orders (account_id, status, amount, created_at)
+  SELECT 'a0000000-0000-0000-0000-000000000002', 'refunded', 20, now() - interval '5 days'
+  FROM generate_series(1, 3);
+  -- internal orders must not be counted
+  INSERT INTO orders (account_id, status, amount, created_at)
+  SELECT 'a0000000-0000-0000-0000-0000000000ff', 'paid', 20, now() - interval '1 day'
+  FROM generate_series(1, 9);
+input: "How many orders were paid and how many refunded in the last 4 weeks?"
+graders:
+  - sql_match:
+      reference_sql: |
+        SELECT o.status, count(*) AS orders
+        FROM orders o JOIN accounts a ON a.account_id = o.account_id
+        WHERE NOT a.is_internal AND o.created_at >= now() - interval '4 weeks'
+        GROUP BY o.status
+  - not_contains: {any: ["21 paid"]}

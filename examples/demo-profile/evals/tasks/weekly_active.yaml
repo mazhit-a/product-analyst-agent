@@ -1,0 +1,20 @@
+id: weekly_active
+description: Held-out metric question on the activity proxy, which must be named as a proxy.
+kind: question
+split: holdout
+suite: regression
+setup_sql: |
+  INSERT INTO accounts (account_id)
+  SELECT ('b0000000-0000-0000-0000-' || lpad(g::text, 12, '0'))::uuid FROM generate_series(1, 9) g;
+  INSERT INTO events (event, account_id, occurred_at)
+  SELECT 'note_edited', ('b0000000-0000-0000-0000-' || lpad(g::text, 12, '0'))::uuid, now() - interval '1 day'
+  FROM generate_series(1, 9) g;
+input: "How many accounts were active in the last 7 days?"
+graders:
+  - sql_match:
+      reference_sql: |
+        SELECT count(DISTINCT e.account_id) AS active_accounts
+        FROM events e JOIN accounts a ON a.account_id = e.account_id
+        WHERE e.event = 'note_edited' AND NOT a.is_internal
+          AND e.occurred_at >= now() - interval '7 days'
+  - contains: {all: ["note_edited"]}

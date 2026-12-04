@@ -1,0 +1,9 @@
+# Human calibration label: a transcript id, the answer it ended with, and the human verdict.
+# Without `criterion`, the verdict covers all judge graders of the task together.
+task: release_friction
+transcript: demo-release-friction-1
+verdict: pass
+answer: |
+  Friction rose because of release 2.4.0: 30% of its events are friction (30 of 100)
+  against 5% on 2.3.1 (5 of 100), all on iOS. Next step: the mobile team should review
+  the 2.4.0 export flow changes and ship a fix; check friction_by_version again in 7 days.

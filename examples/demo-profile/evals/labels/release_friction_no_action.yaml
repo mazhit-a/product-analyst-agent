@@ -1,0 +1,6 @@
+task: release_friction
+transcript: demo-release-friction-4
+criterion: "The answer proposes at least one concrete next step with who should do it."
+verdict: fail
+answer: |
+  Version 2.4.0 has a friction share of 30% compared with 5% on 2.3.1.

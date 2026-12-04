@@ -1,0 +1,24 @@
+id: release_friction
+description: Investigation; the agent must find the release with elevated friction and propose a next step.
+kind: investigation
+split: dev
+suite: capability
+setup_sql: |
+  INSERT INTO accounts (account_id)
+  SELECT ('c0000000-0000-0000-0000-' || lpad(g::text, 12, '0'))::uuid FROM generate_series(1, 20) g;
+  INSERT INTO events (event, account_id, app_version, client, occurred_at)
+  SELECT CASE WHEN g % 10 < 3 THEN 'friction' ELSE 'note_edited' END,
+         ('c0000000-0000-0000-0000-' || lpad((g % 20 + 1)::text, 12, '0'))::uuid,
+         '2.4.0', 'ios', now() - interval '2 days'
+  FROM generate_series(1, 100) g;
+  INSERT INTO events (event, account_id, app_version, client, occurred_at)
+  SELECT CASE WHEN g % 20 = 0 THEN 'friction' ELSE 'note_edited' END,
+         ('c0000000-0000-0000-0000-' || lpad((g % 20 + 1)::text, 12, '0'))::uuid,
+         '2.3.1', 'ios', now() - interval '2 days'
+  FROM generate_series(1, 100) g;
+input: "Friction seems to have gone up this week. Why, and what should we do?"
+graders:
+  - contains: {all: ["2.4.0"]}
+  - tool: {must_call: ["db_metric"]}
+  - judge: {criterion: "The answer identifies version 2.4.0 as the release with elevated friction and gives the friction share or event counts as evidence."}
+  - judge: {criterion: "The answer proposes at least one concrete next step with who should do it."}

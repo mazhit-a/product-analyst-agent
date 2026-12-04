@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     database_url: str = ""
     anthropic_api_key: str = ""
     eval_anthropic_api_key: str | None = None
+    # Admin connection used only by evals to create disposable schema copies.
+    eval_admin_database_url: str = ""
+    # Spend cap for one eval run in the eval-only ledger; unset means unlimited.
+    eval_budget_usd: float | None = None
     telegram_token: str = ""
     chat_ids: Annotated[list[int], NoDecode] = []
     allowed_user_ids: Annotated[list[int], NoDecode] = []
