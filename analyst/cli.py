@@ -463,7 +463,7 @@ def _hide_secrets(text: str, settings: Settings) -> str:
               settings.eval_anthropic_api_key or ""]
     for url in (settings.database_url, settings.eval_admin_database_url):
         text = _redact(text, url) if url else text
-    for v in sorted((v for v in values if v), key=len, reverse=True):
+    for v in sorted((v for v in values if len(v) >= 8), key=len, reverse=True):
         text = text.replace(v, "[REDACTED]")
     return scrub(text)
 

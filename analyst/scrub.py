@@ -13,7 +13,7 @@ _PROVIDER_TOKEN = re.compile(
     r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b"
 )
 # Telegram bot token: "<bot id>:<35-character secret>".
-_BOT_TOKEN = re.compile(r"(?:(?<=/bot)|(?<![\w]))\d{5,12}:[A-Za-z0-9_-]{30,}(?![A-Za-z0-9_-])")
+_BOT_TOKEN = re.compile(r"(?<![0-9])\d{5,12}:[A-Za-z0-9_-]{30,}(?![A-Za-z0-9_-])")
 _SK = re.compile(r"\bsk-[A-Za-z0-9_-]+")
 _SECRET_PAIR = re.compile(
     r"(?i)\b(password|passwd|secret|token|api[_-]?key|apikey|authorization)(\s*[=:]\s*)(?!\[)([^\s,;&\"']{8,})"

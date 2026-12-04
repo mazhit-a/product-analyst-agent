@@ -81,3 +81,10 @@ def test_scrub_masks_telegram_bot_token():
     out = scrub(f"The token `{token}` was rejected; https://api.telegram.org/bot{token}/getMe")
     assert token not in out and "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw1" not in out
     assert scrub("at 12:30:45 on port 5432") == "at 12:30:45 on port 5432"
+
+
+def test_bot_token_masked_with_bot_prefix_and_word_prefix():
+    secret = "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw1"
+    for text in (f"bot123456789:{secret}", f"x_bot123456789:{secret}", f"token=abc123456789:{secret}"):
+        assert secret not in scrub(text), text
+    assert scrub("at 12:30:45 on port 5432") == "at 12:30:45 on port 5432"

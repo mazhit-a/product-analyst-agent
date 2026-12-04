@@ -249,7 +249,7 @@ class Jobs:
         if checked:
             recs.append("Checked by follow-up runs:\n" + wrap_untrusted("\n".join(checked)))
         if due:
-            recs.append("\n".join(due))
+            recs.append(wrap_untrusted("\n".join(due)))
         parts.append("## Recommendations due for a check\n" + ("\n\n".join(recs) or "none"))
 
         last = mem.get_meta("last_review_text")
