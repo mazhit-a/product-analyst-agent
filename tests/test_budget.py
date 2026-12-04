@@ -94,3 +94,34 @@ def test_shared_file_with_memory_and_runs(tmp_path, demo_profile):
     rec(b, 1)
     Memory(path).add_finding("k", "s", "e")
     assert b.spent("2026-03") == pytest.approx(1.0)
+
+
+HAIKU = Prices(input=0.10, output=0.50, cache_read=0.01, cache_write=0.20,
+               long_prompt_threshold=100_000,
+               long=Prices(input=0.50, output=2.50, cache_read=0.05, cache_write=1.00))
+
+
+def test_tiered_prices_short_and_long(budget):
+    short = Usage(input_tokens=40_000, output_tokens=1_000_000,
+                  cache_read_input_tokens=5_000, cache_creation_input_tokens=5_000)
+    long = Usage(input_tokens=140_000, output_tokens=1_000_000,
+                 cache_read_input_tokens=5_000, cache_creation_input_tokens=5_000)
+    assert budget.cost_of(short, HAIKU) == pytest.approx(
+        (40_000 * 0.10 + 1_000_000 * 0.50 + 5_000 * 0.01 + 5_000 * 0.20) / 1e6)
+    assert budget.cost_of(long, HAIKU) == pytest.approx(
+        (140_000 * 0.50 + 1_000_000 * 2.50 + 5_000 * 0.05 + 5_000 * 1.00) / 1e6)
+
+
+def test_tier_threshold_is_inclusive(budget):
+    at = Usage(input_tokens=100_000)
+    assert budget.cost_of(at, HAIKU) == pytest.approx(100_000 * 0.10 / 1e6)
+    over = Usage(input_tokens=99_000, cache_read_input_tokens=2_000)
+    assert budget.cost_of(over, HAIKU) == pytest.approx((99_000 * 0.50 + 2_000 * 0.05) / 1e6)
+
+
+def test_record_with_explicit_prices(tmp_path, demo_profile):
+    b = Budget(tmp_path / "b.db", demo_profile)
+    cost = b.record(Usage(input_tokens=50_000), 1, NOW, prices=HAIKU)
+    assert cost == pytest.approx(50_000 * 0.10 / 1e6)
+    assert b.spent(NOW) == pytest.approx(cost)
+    assert Prices().long is None and Prices().long_prompt_threshold is None
