@@ -1,0 +1,39 @@
+name = "Notes Demo"
+language = "en"
+timezone = "UTC"
+
+[db]
+schema = "analyst_demo"
+internal_filter = "NOT is_internal"
+extra_internal_ids = ["00000000-0000-0000-0000-000000000001"]
+
+[privacy]
+extra_patterns = ['demo-internal-[a-z0-9]+']
+deny_terms = []
+
+[privacy.sensitive_groups]
+workspaces = 5
+
+[logs]
+containers = ["notes-api", "notes-worker"]
+
+[[repos]]
+name = "notes"
+url = "https://github.com/acme/notes.git"
+
+[github]
+repos = ["acme/notes"]
+default_repo = "acme/notes"
+
+[schedule]
+monitor_interval_min = 5
+review_weekday = 0
+review_hour = 9
+followup_hour = 10
+
+[budget]
+monthly_usd = 50.0
+warn_ratio = 0.8
+
+[harness]
+deployed = "default"
