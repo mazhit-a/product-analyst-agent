@@ -1,6 +1,9 @@
 """Message formatting helpers: splitting for the chat limit and the /status text."""
 
+import json
 from dataclasses import dataclass, field
+
+from analyst.scrub import scrub
 
 
 def split_message(text: str, limit: int = 4000) -> list[str]:
@@ -39,6 +42,7 @@ class StatusData:
     alerts: int = 0
     thumbs_up: int = 0
     thumbs_down: int = 0
+    monitors: list[str] = field(default_factory=list)
 
 
 def format_status(d: StatusData) -> str:
@@ -49,8 +53,26 @@ def format_status(d: StatusData) -> str:
         "Last runs:",
     ]
     lines += [f"  {r}" for r in d.recent_runs] or ["  none yet"]
+    lines += d.monitors
     lines.append(f"Errors in the last 24 h: {d.errors_24h}")
     lines.append(
         f"Alerts this month: {d.alerts} (\U0001F44D {d.thumbs_up}, \U0001F44E {d.thumbs_down})"
     )
     return "\n".join(lines)
+
+
+def monitor_health_lines(memory) -> list[str]:
+    """Monitor health from memory meta ``monitor_health`` (``/status`` and the review)."""
+    raw = memory.get_meta("monitor_health")
+    health = json.loads(raw) if raw else {}
+    if not health:
+        return ["Monitors: no pass recorded yet"]
+    failing = {n: h for n, h in health.items() if h.get("failures")}
+    lines = [f"Monitors: {len(health) - len(failing)} ok, {len(failing)} failing"]
+    for name, h in sorted(failing.items()):
+        lines.append(
+            f"  {name}: {h['failures']} failed passes in a row, last success "
+            f"{(h.get('last_success') or 'never')[:16]}, last error: "
+            f"{scrub(h.get('last_error') or '')[:120]}"
+        )
+    return lines

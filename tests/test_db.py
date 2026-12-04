@@ -103,3 +103,20 @@ def test_scanner_understands_strings_dollar_quotes_and_comments():
     for bad in ("SELECT E'a\\\\'; DROP TABLE x", "SELECT $$a$$; SELECT 2", "SELECT 'a"):
         with pytest.raises(ValueError):
             validate_select(bad)
+
+
+def test_run_select_connects_with_a_timeout(monkeypatch):
+    from analyst import db
+
+    seen = {}
+
+    def fake_connect(url, **kw):
+        seen.update(kw)
+        raise db.psycopg.OperationalError("unreachable")
+
+    monkeypatch.setattr(db.psycopg, "connect", fake_connect)
+    monkeypatch.setitem(db._state, "url", "postgresql://ro@nowhere/db")
+    monkeypatch.setitem(db._state, "schema", "s")
+    with pytest.raises(db.psycopg.OperationalError):
+        run_select("SELECT 1")
+    assert seen["connect_timeout"] == 10
