@@ -75,6 +75,7 @@ class Profile(_Section):
     harness: HarnessConfig = Field(default_factory=HarnessConfig)
     prompt_files: dict[str, str] = {}
     metrics_md: str = ""
+    root: Path | None = None
 
 
 def _field_path(loc: tuple) -> str:
@@ -90,7 +91,7 @@ def load_profile(path: Path) -> Profile:
         raise ProfileError(f"profile.toml: file not found at {toml_path}") from None
     except tomllib.TOMLDecodeError as exc:
         raise ProfileError(f"profile.toml: invalid TOML: {exc}") from None
-    for reserved in ("prompt_files", "metrics_md"):
+    for reserved in ("prompt_files", "metrics_md", "root"):
         if reserved in raw:
             raise ProfileError(
                 f"profile.toml: field {reserved}: loaded from files, not set in TOML"
@@ -103,6 +104,7 @@ def load_profile(path: Path) -> Profile:
     )
     metrics = path / "metrics.md"
     raw["metrics_md"] = metrics.read_text(encoding="utf-8") if metrics.is_file() else ""
+    raw["root"] = path
     try:
         return Profile.model_validate(raw)
     except ValidationError as exc:
