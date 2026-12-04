@@ -160,6 +160,13 @@ def format_signals(signals: list) -> str:
     return "\n".join(lines)
 
 
+def _eval_budget_profile(profile: Profile, cap: float | None) -> Profile:
+    """The profile with the eval budget cap (unlimited by default) instead of production's."""
+    monthly = float("inf") if cap is None else float(cap)
+    return profile.model_copy(update={"budget": profile.budget.model_copy(
+        update={"monthly_usd": monthly})})
+
+
 def _task_profile(profile: Profile, schema: str) -> Profile:
     return profile.model_copy(update={"db": profile.db.model_copy(update={"schema": schema})})
 
@@ -307,11 +314,15 @@ def _failed_trial(task: Task, name: str, n: int, error: str, out_dir: Path) -> T
 def run_eval(profile: Profile, configs: list[str], trials: int = 3, split: str = "dev",
              suite: str | None = None, *, settings: Settings | None = None,
              harness_factory: HarnessFactory | None = None, judge_client: Any = None,
-             admin_url: str | None = None, now: datetime | None = None) -> EvalReport:
+             admin_url: str | None = None, now: datetime | None = None,
+             budget_usd: float | None = None) -> EvalReport:
     """Run the selected tasks ``trials`` times per configuration and write the report.
 
     ``harness_factory`` replaces the SDK harness (tests, other harness adapters);
     with it, judge graders get ``judge_client`` only if one is passed.
+    ``budget_usd`` (default ``ANALYST_EVAL_BUDGET_USD``, else unlimited) caps this run's
+    spend in the eval ledger; trials after the cap are recorded as failed, not run.
+    The production budget and its cap are never involved.
     """
     settings = settings or Settings()
     if trials < 1:
@@ -345,7 +356,8 @@ def run_eval(profile: Profile, configs: list[str], trials: int = 3, split: str =
     started = now or datetime.now(UTC)
     out_dir = _new_out_dir(Path(settings.data_dir) / "evals", started)
     ledger = out_dir / "eval.sqlite"
-    budget = Budget(ledger, profile)
+    cap = budget_usd if budget_usd is not None else settings.eval_budget_usd
+    budget = Budget(ledger, _eval_budget_profile(profile, cap))
     recorder = RunRecorder(ledger)
     report = EvalReport(
         started_at=started.isoformat(), out_dir=str(out_dir), ledger_path=str(ledger),
@@ -374,6 +386,11 @@ def run_eval(profile: Profile, configs: list[str], trials: int = 3, split: str =
                         config=name, task_id=task.id, kind=task.kind, suite=task.suite,
                         split=task.split))
                     for n in range(1, trials + 1):
+                        if not env_error and budget.mode(datetime.now(UTC)) == "capped":
+                            summary.trials.append(_failed_trial(
+                                task, name, n, f"eval budget cap of ${cap:.2f} reached; not run",
+                                out_dir))
+                            continue
                         if env_error:
                             summary.trials.append(_failed_trial(task, name, n, env_error, out_dir))
                             continue
@@ -406,6 +423,8 @@ class CalibrationReport:
     true_negatives: int = 0
     unknown: int = 0
     disagreements: list[dict] = field(default_factory=list)
+    judge_cost_usd: float = 0.0
+    ledger_path: str = ""
 
     @property
     def true_positive_rate(self) -> float | None:
@@ -426,6 +445,7 @@ class CalibrationReport:
             f"true-negative rate: {rate(self.true_negative_rate)} "
             f"({self.true_negatives}/{self.negatives} human fails judged fail)",
             f"unknown verdicts: {self.unknown}",
+            f"judge cost: ${self.judge_cost_usd:.4f} (eval ledger {self.ledger_path})",
         ]
         for d in self.disagreements:
             lines.append(f"- {d['task']} / {d['transcript']}: human {d['human']}, "
@@ -443,7 +463,10 @@ def calibrate(profile: Profile, grader: str = "judge", *, judge_client: Any = No
     eval_config = load_eval_config(profile)
     if judge_client is None:
         judge_client = make_judge_client(settings or Settings())
-    report = CalibrationReport(grader=grader)
+    settings = settings or Settings()
+    ledger = Path(settings.data_dir) / "evals" / "calibration.sqlite"
+    budget = Budget(ledger, _eval_budget_profile(profile, None))
+    report = CalibrationReport(grader=grader, ledger_path=str(ledger))
     for label in labels:
         task = tasks.get(label.task)
         if task is None:
@@ -453,8 +476,13 @@ def calibrate(profile: Profile, grader: str = "judge", *, judge_client: Any = No
         if not specs:
             raise EvalConfigError(f"{label.source}: task {label.task!r} has no matching judge grader")
         answer = label_answer(profile, label)
-        results = [run_judge(judge_client, eval_config, task.input, answer, s.params.criterion)
+        usage: list = []
+        results = [run_judge(judge_client, eval_config, task.input, answer, s.params.criterion,
+                             usage)
                    for s in specs]
+        for u in usage:
+            report.judge_cost_usd += budget.record(u, None, datetime.now(UTC),
+                                                   eval_config.judge.prices)
         verdicts = [v for v, _ in results]
         if "fail" in verdicts:
             verdict = "fail"

@@ -19,6 +19,10 @@ ADMIN_HELP = ("admin connection string used only to create and drop disposable s
               "for tasks (default: ANALYST_EVAL_ADMIN_DATABASE_URL); use a staging or test database")
 
 
+BUDGET_HELP = ("spend cap for this eval run in the eval-only ledger (default: "
+               "ANALYST_EVAL_BUDGET_USD, else unlimited); later trials are recorded as not run")
+
+
 def _profile(args, settings: Settings):
     return load_profile(Path(args.profile) if args.profile else settings.profile_dir)
 
@@ -28,7 +32,7 @@ def _cmd_run(args) -> int:
     profile = _profile(args, settings)
     configs = args.config or [profile.harness.deployed]
     report = run_eval(profile, configs, trials=args.trials, split=args.split, suite=args.suite,
-                      settings=settings, admin_url=args.admin_url)
+                      settings=settings, admin_url=args.admin_url, budget_usd=args.budget_usd)
     for name, t in report.totals.items():
         print(f"{name} ({report.models.get(name, '')}): {t['tasks']} tasks, "
               f"pass@1 {t['pass_at_1']:.2f}, pass^{report.trials} {t['pass_power_k']:.2f}, "
@@ -58,7 +62,8 @@ def _cmd_gate(args) -> int:
     else:
         profile = _profile(args, settings)
         report = run_eval(profile, [args.config], trials=args.trials, split=args.split,
-                          suite="regression", settings=settings, admin_url=args.admin_url)
+                          suite="regression", settings=settings, admin_url=args.admin_url,
+                          budget_usd=args.budget_usd)
         tasks, source = report.tasks, str(Path(report.out_dir) / "report.md")
     result = gate(tasks, args.config)
     status = "PASS" if result.passed else "FAIL"
@@ -83,6 +88,7 @@ def _build(parser: argparse.ArgumentParser) -> None:
     run.add_argument("--split", choices=["dev", "holdout", "all"], default="dev")
     run.add_argument("--suite", choices=["regression", "capability"])
     run.add_argument("--admin-url", help=ADMIN_HELP)
+    run.add_argument("--budget-usd", type=float, help=BUDGET_HELP)
     run.set_defaults(eval_func=_cmd_run, func=dispatch)
 
     cal = sub.add_parser("calibrate", help="compare judge verdicts with human labels")
@@ -96,6 +102,7 @@ def _build(parser: argparse.ArgumentParser) -> None:
     g.add_argument("--trials", type=int, default=3)
     g.add_argument("--split", choices=["dev", "holdout", "all"], default="dev")
     g.add_argument("--admin-url", help=ADMIN_HELP)
+    g.add_argument("--budget-usd", type=float, help=BUDGET_HELP)
     g.add_argument("--report", help="gate an existing report.json instead of running the evals")
     g.set_defaults(eval_func=_cmd_gate, func=dispatch)
 

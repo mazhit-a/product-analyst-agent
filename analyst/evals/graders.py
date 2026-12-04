@@ -159,11 +159,12 @@ def _in_db_result(ref_rows: list[list], agent: QueryResult, tolerance: float) ->
     return unmatched
 
 
-_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+          r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?")
 _DATES = re.compile(
     r"(?i)\b\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?"
     r"|\b\d{4}/\d{1,2}/\d{1,2}\b"
-    r"|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b"
+    r"|\b\d{1,2}/\d{1,2}/\d{2,4}\b"
     r"|\b\d{1,2}\.\d{1,2}\.\d{2,4}\b"
     r"|\b\d{1,2}:\d{2}(?::\d{2})?\b"
     r"|\b" + _MONTH + r"\s+\d{1,2}(?:st|nd|rd|th)?\b(?:,?\s+\d{4})?"
@@ -174,7 +175,13 @@ _SUPPRESSED = re.compile(r"(?i)\bfewer than\s+\d+")
 _SEGMENT = re.compile(r"\n|;|(?<=[.!?])\s+|,\s+|\s+and\s+|\s+but\s+")
 
 
+# "12/01" is a date only after a date word ("through 12/01"); "5/10 accounts" is a count.
+_SHORT_DATE = re.compile(
+    r"(?i)\b(through|since|on|until|till|from|to|by|before|after|as\s+of)\s+\d{1,2}/\d{1,2}\b")
+
+
 def _strip_non_values(text: str) -> str:
+    text = _SHORT_DATE.sub(r"\1 ", text)
     return _SUPPRESSED.sub(" ", _DATES.sub(" ", text))
 
 

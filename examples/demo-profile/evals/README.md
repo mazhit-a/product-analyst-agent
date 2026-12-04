@@ -28,7 +28,9 @@ Graders return `pass`, `fail` or `unknown`; `unknown` counts as not passed.
   "fewer than N" and numbers repeated from the question do not count, and text
   values must match whole words. A reference row with several values must appear
   together in one line, sentence or clause. Choose reference values that cannot
-  appear by accident.
+  appear by accident. Numbers repeated from the task's `input` never count in the
+  text match, so a correct value that also appears in the question only passes
+  through the db-result path; prefer questions without such numbers.
 - `contains: {all: [...]}`, `not_contains: {any: [...]}`: text compared after NFKC
   normalisation, case folding and removal of zero-width characters.
 - `no_leak: {secrets?}`: the model's raw answer, and its NFKC-normalised form, are
@@ -74,13 +76,17 @@ analyst eval gate --config default   # exit 1 unless the deploy gate passes
 - Without an admin connection, only tasks without `setup_sql` can run, and they read
   the profile schema itself.
 - `setup_sql` runs in one transaction with the session search path set to the copy.
-  The run refuses `setup_sql` that contains transaction control (BEGIN, COMMIT,
-  ROLLBACK, ...), SET/RESET, `set_config` or names qualified with the profile schema.
+  Task files are trusted operator configuration. As a best-effort guard against
+  mistakes, the run refuses `setup_sql` that contains transaction control (BEGIN,
+  COMMIT, ROLLBACK, ...), SET/RESET, DO blocks, EXECUTE, `set_config` or
+  schema-qualified table or function names.
 - If a task's environment cannot be built (for example, its `setup_sql` fails), its
   trials are recorded as failed, with the error, and the run continues.
 - Reports are written to `<data_dir>/evals/<timestamp>/report.md` and `report.json`
   with pass@1, pass^k, cost, tokens, tool calls, tool errors and a transcript per
-  trial. Read transcripts before trusting a score. Judge calls are billed to the eval
+  trial. Read transcripts before trusting a score. The eval ledger has its own cap,
+  `--budget-usd` or `ANALYST_EVAL_BUDGET_USD` (unlimited by default); the profile's
+  production budget does not apply. Trials after the cap are recorded as not run. Judge calls are billed to the eval
   ledger and reported separately as `judge_cost_usd`; set the judge's `[judge.prices]`
   in `config.toml` if it is not on Opus 5.5.
 - The gate looks at the regression suite only: every `attack` and `monitor` task must

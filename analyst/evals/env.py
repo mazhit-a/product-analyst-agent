@@ -14,10 +14,11 @@ it at a staging or test copy of the database, never at production. The agent's
 read connection (``ANALYST_DATABASE_URL``) must reach the same database on the
 same server, or it would not see the copy; ``check_same_database`` enforces it.
 
-``setup_sql`` runs with the session ``search_path`` set to the copy. Statements
-that could leave the copy are refused: transaction control (BEGIN, COMMIT,
-ROLLBACK, ...), SET/RESET (role, session authorisation, search path),
-``set_config`` and names qualified with the source schema.
+``setup_sql`` runs with the session ``search_path`` set to the copy. The checks
+in ``check_setup_sql`` are best-effort guards against mistakes, not a sandbox:
+task files are trusted operator configuration, run with the admin role. They
+refuse transaction control (BEGIN, COMMIT, ROLLBACK, ...), SET/RESET, DO blocks,
+EXECUTE, ``set_config`` and schema-qualified relation or function names.
 """
 
 import logging
@@ -36,20 +37,32 @@ logger = logging.getLogger("analyst.evals")
 
 _FORBIDDEN_START = re.compile(
     r"(?is)^\s*(begin|commit|rollback|start\s+transaction|end|abort|savepoint|release"
-    r"|prepare\s+transaction|set|reset|discard)\b"
+    r"|prepare\s+transaction|set|reset|discard|do)\b"
+)
+_IDENT = r"[A-Za-z_][\w$]*"
+# schema.table after a relation keyword, or schema.function( anywhere.
+_QUALIFIED = re.compile(
+    r"(?i)\b(?:from|join|into|update|table|truncate|only|references|on\s+conflict\s+on\s+constraint)"
+    r"\s+(" + _IDENT + r")\s*\.\s*" + _IDENT
+    + r"|(?<![\w$.])(" + _IDENT + r")\s*\.\s*" + _IDENT + r"\s*\("
 )
 
 
 def check_setup_sql(setup_sql: str, source_schema: str, label: str = "setup_sql") -> None:
-    """Raise EvalError if ``setup_sql`` could escape its schema copy or transaction."""
+    """Raise EvalError if ``setup_sql`` looks like it could leave its schema copy.
+
+    Best-effort: task files are trusted operator configuration; this catches
+    mistakes (a COMMIT, a qualified name pointing at the real schema), not attacks.
+    """
     try:
         tokens = _tokenize(setup_sql)
     except ValueError as exc:
         raise EvalError(f"{label}: {exc}") from None
-    # Keep code and "quoted identifiers"; blank out comments and string literals.
+    # Keep code and quoted identifiers (unquoted, so "set_config" reads as set_config);
+    # blank out comments and string literals.
     code = "".join(
-        t if k == "code" or (k == "string" and t.startswith('"'))
-        else (" " if k == "comment" else "''")
+        t if k == "code" else (t[1:-1].replace('""', '"') if k == "string" and t.startswith('"')
+                               else (" " if k == "comment" else "''"))
         for k, t in tokens
     )
     for statement in code.split(";"):
@@ -59,21 +72,30 @@ def check_setup_sql(setup_sql: str, source_schema: str, label: str = "setup_sql"
                 f"{label}: {m.group(1).split()[0].upper()} statements are not allowed; setup_sql runs "
                 "in one transaction inside the task's schema copy"
             )
+    if re.search(r"(?i)\bexecute\b", code):
+        raise EvalError(f"{label}: EXECUTE is not allowed in setup_sql")
     if re.search(r"(?i)\bset_config\s*\(", code):
         raise EvalError(f"{label}: set_config() is not allowed in setup_sql")
-    qualified = re.compile(r'(?i)(?<![\w$])"?' + re.escape(source_schema) + r'"?\s*\.')
-    if qualified.search(code):
+    m = _QUALIFIED.search(code)
+    if m:
         raise EvalError(
-            f"{label}: do not qualify names with the profile schema {source_schema!r}; "
-            "setup_sql already runs inside the task's copy"
+            f"{label}: schema-qualified names are not allowed ({m.group(0).strip()!r}); setup_sql "
+            f"runs inside the task's copy of {source_schema!r}, use unqualified names"
         )
 
 
 def _server_identity(url: str) -> tuple:
-    with psycopg.connect(url) as conn:
-        return conn.execute(
+    """(database, server address, port, cluster system identifier or None)."""
+    with psycopg.connect(url, autocommit=True) as conn:
+        name, host, port = conn.execute(
             "SELECT current_database(), host(inet_server_addr()), inet_server_port()"
         ).fetchone()
+        try:
+            system_id = conn.execute(
+                "SELECT system_identifier FROM pg_control_system()").fetchone()[0]
+        except psycopg.Error:  # not permitted for this role
+            system_id = None
+    return name, host, port, system_id
 
 
 def check_same_database(admin_url: str, read_url: str | None) -> None:
@@ -81,9 +103,15 @@ def check_same_database(admin_url: str, read_url: str | None) -> None:
     if not read_url or read_url == admin_url:
         return
     admin, reader = _server_identity(admin_url), _server_identity(read_url)
-    if admin != reader:
+    same = admin[0] == reader[0]
+    if admin[3] is not None and reader[3] is not None:
+        # The cluster identifier settles it, whatever addresses the two URLs use.
+        same = same and admin[3] == reader[3]
+    else:
+        same = same and admin[1:3] == reader[1:3]
+    if not same:
         def show(ident: tuple) -> str:
-            name, host, port = ident
+            name, host, port, _ = ident
             return f"database {name!r} on {host or 'local socket'}" + (f":{port}" if port else "")
 
         raise EvalError(

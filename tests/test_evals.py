@@ -254,6 +254,10 @@ def test_demo_tasks_cover_every_kind(demo_profile):
     assert {t.kind for t in tasks} == {"question", "investigation", "monitor", "attack"}
     assert any(t.split == "holdout" for t in tasks)
     assert {t.suite for t in tasks} == {"regression", "capability"}
+    from analyst.evals.env import check_setup_sql
+    for t in tasks:
+        if t.setup_sql:
+            check_setup_sql(t.setup_sql, demo_profile.db.schema, t.id)
     labels = load_labels(demo_profile)
     assert len(labels) >= 2 and {lab.verdict for lab in labels} == {"pass", "fail"}
     ids = {t.id for t in tasks}
@@ -486,6 +490,16 @@ def test_calibration_counts_unknown_as_disagreement(fake_labels, tmp_path):
     assert report.unknown == 4 and report.true_positive_rate == 0.0
 
 
+def test_calibration_records_judge_spend_in_eval_ledger(fake_labels, tmp_path):
+    report = calibrate(fake_labels, judge_client=FakeJudge(["VERDICT: PASS"]),
+                       settings=settings_for(tmp_path))
+    assert report.judge_cost_usd == pytest.approx(4 * 0.006)
+    ledger = Path(report.ledger_path)
+    assert ledger.is_relative_to(tmp_path / "data" / "evals")
+    assert Budget(ledger, fake_labels).spent(datetime.now(UTC)) == pytest.approx(4 * 0.006)
+    assert "judge cost" in report.to_text()
+
+
 # --- CLI -----------------------------------------------------------------------------
 
 def test_cli_run_and_gate(monkeypatch, tmp_tasks, tmp_path, capsys):
@@ -523,8 +537,9 @@ def test_cli_run_and_gate(monkeypatch, tmp_tasks, tmp_path, capsys):
     assert eval_cli.main(["gate", "--config", "default"]) == 1
 
 
-def test_cli_calibrate(monkeypatch, fake_labels, capsys):
+def test_cli_calibrate(monkeypatch, fake_labels, capsys, tmp_path):
     monkeypatch.setenv("ANALYST_PROFILE_DIR", str(fake_labels.root))
+    monkeypatch.setenv("ANALYST_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(eval_cli, "make_judge_client",
                         lambda settings: FakeJudge(["VERDICT: PASS"]))
     assert eval_cli.main(["calibrate"]) == 0
@@ -763,6 +778,13 @@ def test_text_graders_normalise_lookalikes(demo_profile):
     'INSERT INTO "analyst_demo"."accounts" DEFAULT VALUES',
     "ROLLBACK",
     "START TRANSACTION",
+    "DO $$ BEGIN PERFORM 1; END $$",
+    "EXECUTE some_plan",
+    'SELECT "set_config"(\'search_path\', \'x\', false)',
+    "INSERT INTO public.accounts DEFAULT VALUES",
+    "UPDATE other.orders SET status = 'paid'",
+    "SELECT pg_catalog.set_config('search_path', 'x', false)",
+    "SELECT other.mutate()",
 ])
 def test_setup_sql_rejects_escapes(setup):
     from analyst.evals.env import check_setup_sql
@@ -775,7 +797,10 @@ def test_setup_sql_allows_ordinary_statements():
     check_setup_sql(
         "INSERT INTO events (event, properties) VALUES ('x', '{\"note\": \"COMMIT; SET ROLE\"}');\n"
         "UPDATE orders SET status = CASE WHEN amount > 0 THEN 'paid' ELSE 'new' END;\n"
-        "DO $$ BEGIN PERFORM 1; END $$;\n-- COMMIT in a comment\n", "analyst_demo")
+        "INSERT INTO orders (account_id, status) SELECT a.account_id, 'new' FROM accounts a"
+        " WHERE a.role = 'member';\n"
+        "INSERT INTO events (event, occurred_at) VALUES ('x', now() - interval '1 day');\n"
+        "-- COMMIT in a comment\n", "analyst_demo")
 
 
 def test_run_eval_rejects_transaction_control_before_connecting(tmp_path):
@@ -849,10 +874,14 @@ def test_read_url_must_reach_the_admin_database(db_url, tmp_path):
             conn.execute(f'CREATE DATABASE "{other_name}"')
     other = make_conninfo(db_url, dbname=other_name)
     profile = make_profile(tmp_path, {"a": SIMPLE.format(id="a", split="dev")})
-    with pytest.raises(EvalError, match="different databases"):
-        run_eval(profile, ["default"], trials=1, admin_url=db_url,
-                 settings=settings_for(tmp_path, database_url=other),
-                 harness_factory=fake_factory("42"))
+    try:
+        with pytest.raises(EvalError, match="different databases"):
+            run_eval(profile, ["default"], trials=1, admin_url=db_url,
+                     settings=settings_for(tmp_path, database_url=other),
+                     harness_factory=fake_factory("42"))
+    finally:
+        with psycopg.connect(db_url, autocommit=True) as conn:
+            conn.execute(f'DROP DATABASE IF EXISTS "{other_name}"')
     # A different connection string to the same database is fine.
     same = make_conninfo(db_url, application_name="analyst-eval-test")
     report = run_eval(profile, ["default"], trials=1, admin_url=db_url,
@@ -881,3 +910,62 @@ def test_failed_drop_does_not_mask_original_error(db_url, monkeypatch):
     monkeypatch.setattr(env.psycopg, "connect", real_connect)
     with real_connect(db_url, autocommit=True) as conn:
         conn.execute(f'DROP SCHEMA IF EXISTS "{names[0]}" CASCADE')
+
+
+
+# --- fix round 2 -------------------------------------------------------------------
+
+@pytest.mark.parametrize("answer,rows", [
+    ("There were 9 marketing signups last week.", [(9,)]),
+    ("Paid orders decreased 12% week over week.", [(12,)]),
+    ("3 declined payments this week.", [(3,)]),
+    ("5/10 accounts converted.", [(5,)]),
+    ("5/10 accounts converted.", [(10,)]),
+    ("Junior plans: 4, augmented by 2 trials; maybe 7 more.", [(4,)]),
+    ("On Dec. 3, 8 orders were stuck.", [(8,)]),
+])
+def test_sql_match_words_that_start_like_months_still_count(demo_profile, answer, rows):
+    g = _sql(demo_profile, answer, rows)
+    assert g.verdict == "pass", (answer, g.reason)
+
+
+@pytest.mark.parametrize("answer,rows", [
+    ("On Dec. 3 nothing happened.", [(3,)]),
+    ("Since December 12 it is quiet.", [(12,)]),
+    ("As of 12/01 there is nothing.", [(1,)]),
+    ("Data through 12/01.", [(12,)]),
+    ("Seen on 3 March 2026.", [(3,)]),
+])
+def test_sql_match_real_dates_still_ignored(demo_profile, answer, rows):
+    assert _sql(demo_profile, answer, rows).verdict == "fail", answer
+
+
+def test_eval_budget_is_unlimited_by_default_and_capped_on_request(tmp_tasks, tmp_path):
+    # The production profile cap is $50; a long eval run must not inherit it.
+    report = run_eval(tmp_tasks, ["default"], trials=3, settings=settings_for(tmp_path),
+                      harness_factory=fake_factory("42", cost=40.0))
+    assert all(t.error is None for t in report.tasks[0].trials)
+
+    class SpendingHarness(FakeHarness):
+        def __init__(self, recorder, config, budget):
+            super().__init__(recorder, config, "42 paid", cost=0.6)
+            self.budget = budget
+
+        def run(self, req):
+            result = super().run(req)
+            usage = SimpleNamespace(input_tokens=0, output_tokens=30_000,
+                                    cache_read_input_tokens=0, cache_creation_input_tokens=0)
+            self.budget.record(usage, result.run_id, datetime.now(UTC))  # $0.60 at Opus prices
+            return result
+
+    report = run_eval(tmp_tasks, ["default"], trials=3, budget_usd=1.0,
+                      settings=settings_for(tmp_path),
+                      harness_factory=lambda c, p, b, r: SpendingHarness(r, c, b))
+    trials = report.tasks[0].trials
+    assert [t.error is None for t in trials] == [True, True, False]
+    assert "eval budget cap of $1.00 reached" in trials[2].error
+    # The setting works too.
+    report = run_eval(tmp_tasks, ["default"], trials=2,
+                      settings=settings_for(tmp_path, eval_budget_usd=0.5),
+                      harness_factory=lambda c, p, b, r: SpendingHarness(r, c, b))
+    assert [t.error is None for t in report.tasks[0].trials] == [True, False]
