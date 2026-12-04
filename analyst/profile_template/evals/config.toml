@@ -1,0 +1,6 @@
+# Eval judge configuration (graded with ANALYST_EVAL_ANTHROPIC_API_KEY).
+[judge]
+model = "claude-opus-5-5"
+effort = "low"
+max_tokens = 2048
+fallbacks = "default"

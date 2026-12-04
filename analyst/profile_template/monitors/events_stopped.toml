@@ -1,0 +1,14 @@
+# Declarative monitor: a named query, a condition per row, severity and cool-down.
+# severity "urgent" posts an investigated alert; "review" stores a finding for the
+# weekly review. Placeholder values: adapt the metric, condition and headline.
+name = "activity_dropped"
+metric = "weekly_active"
+when = "active_accounts < 1"
+severity = "review"
+fingerprint = "activity_dropped:{week}"
+cooldown = "24h"
+headline = "Only {active_accounts} active accounts in week {week}"
+# active_hours = "06-21"
+
+[params]
+weeks = 1

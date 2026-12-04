@@ -1,0 +1,44 @@
+# Company profile: every company-specific setting lives in this directory.
+# Replace each placeholder below; `analyst check-profile` validates the result.
+name = "Your Product"
+language = "en"            # default reply language
+timezone = "UTC"           # IANA name, e.g. "Europe/Berlin"
+
+[db]
+schema = "analyst"         # schema holding the views created by setup/database.sql
+# SQL boolean over the accounts view that keeps real (non-internal) accounts.
+internal_filter = "NOT is_internal"
+extra_internal_ids = []    # extra internal account ids, as text
+
+[privacy]
+extra_patterns = []        # extra regular expressions masked in every outgoing message
+deny_terms = []
+
+[privacy.sensitive_groups]
+# column = minimum size; smaller counts are reported as "fewer than N"
+workspaces = 5
+
+[logs]
+containers = []            # container names the host log shipper writes
+
+# One block per repository the agent may read; uncomment and fill in.
+# [[repos]]
+# name = "app"
+# url = "https://github.com/your-org/your-app.git"
+
+[github]
+repos = []                 # "owner/repo" values the "track this" issue tool may use
+default_repo = ""
+
+[schedule]
+monitor_interval_min = 5
+review_weekday = 0         # 0 = Monday
+review_hour = 9            # local to `timezone`
+followup_hour = 10
+
+[budget]
+monthly_usd = 100.0
+warn_ratio = 0.8
+
+[harness]
+deployed = "default"       # harness/<name>.toml used in production

@@ -28,7 +28,7 @@ analyst = "analyst.cli:main"
 include = ["analyst*"]
 
 [tool.setuptools.package-data]
-analyst = ["prompts/*.md"]
+analyst = ["prompts/*.md", "profile_template/**/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

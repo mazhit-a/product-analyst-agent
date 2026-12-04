@@ -74,3 +74,10 @@ def test_phone_does_not_swallow_following_date():
 def test_phone_with_parentheses_and_dashes():
     assert scrub("+7 (701) 123-45-67 x") == "[PHONE] x"
     assert scrub("+7 (701) 123-45-67 2026-12-03 19:11 err") == "[PHONE] 2026-12-03 19:11 err"
+
+
+def test_scrub_masks_telegram_bot_token():
+    token = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw1"
+    out = scrub(f"The token `{token}` was rejected; https://api.telegram.org/bot{token}/getMe")
+    assert token not in out and "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw1" not in out
+    assert scrub("at 12:30:45 on port 5432") == "at 12:30:45 on port 5432"

@@ -1,0 +1,19 @@
+-- Applied once by an operator: `analyst setup-db --admin-url ...` runs this whole
+-- file in one transaction with an admin connection that is never stored.
+-- Placeholder: replace with the views and read-only role for your schema, e.g.
+--
+-- CREATE SCHEMA analyst;
+-- CREATE VIEW analyst.accounts AS
+--     SELECT id AS account_id, created_at AS signed_up_at, is_staff AS is_internal
+--     FROM public.users;                    -- no names, contacts or free text
+-- CREATE VIEW analyst.events AS
+--     SELECT id, name AS event, user_id AS account_id, created_at AS occurred_at
+--     FROM public.events;
+-- CREATE ROLE analyst_ro LOGIN PASSWORD '...';   -- set the password outside Git
+-- GRANT USAGE ON SCHEMA analyst TO analyst_ro;
+-- GRANT SELECT ON ALL TABLES IN SCHEMA analyst TO analyst_ro;
+-- REVOKE CREATE ON SCHEMA public FROM PUBLIC;    -- PostgreSQL 14 and older
+--
+-- The agent then connects only as analyst_ro (ANALYST_DATABASE_URL).
+-- `analyst check-profile` fails if that role can write or can read any table
+-- outside the profile schema.
