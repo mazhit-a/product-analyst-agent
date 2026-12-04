@@ -41,6 +41,8 @@ CAPPED_REPLY = (
     "The monthly model budget is used up; alerts continue, questions resume next month."
 )
 TRACK_NOT_ALERT = "\"track this\" works only as a reply to an alert."
+EMPTY_REPLY = "I could not produce an answer for that. Please rephrase or try again."
+BARE_MENTION = "Ask me a question after the mention, or reply to one of my messages."
 RUN_FAILED = "Sorry, that run failed. Please try again later."
 THUMBS_UP, THUMBS_DOWN = "\U0001F44D", "\U0001F44E"
 _NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
@@ -81,20 +83,31 @@ def _addressed(message, bot) -> bool:
         if reply.from_user.id == bot.id:
             return True
     handle = f"@{bot.username}".lower() if getattr(bot, "username", None) else None
-    text = message.text or ""
     for ent in message.entities or ():
         if ent.type == MessageEntityType.MENTION and handle:
-            if text[ent.offset : ent.offset + ent.length].lower() == handle:
+            if message.parse_entity(ent).lower() == handle:
                 return True
         elif ent.type == MessageEntityType.TEXT_MENTION and ent.user and ent.user.id == bot.id:
             return True
     return False
 
 
-def _strip_mention(text: str, bot) -> str:
-    if getattr(bot, "username", None):
-        text = re.sub(rf"@{re.escape(bot.username)}\b", "", text, flags=re.IGNORECASE)
-    return text.strip()
+def _strip_mention(message, bot) -> str:
+    """Message text without mentions of the bot (entity offsets are UTF-16 based)."""
+    handle = f"@{bot.username}".lower() if getattr(bot, "username", None) else None
+    text = message.text or ""
+    for ent in sorted(message.entities or (), key=lambda e: e.offset, reverse=True):
+        mine = (
+            ent.type == MessageEntityType.MENTION
+            and handle
+            and message.parse_entity(ent).lower() == handle
+        ) or (ent.type == MessageEntityType.TEXT_MENTION and ent.user and ent.user.id == bot.id)
+        if not mine:
+            continue
+        raw = text.encode("utf-16-le")
+        start, end = ent.offset * 2, (ent.offset + ent.length) * 2
+        text = (raw[:start] + raw[end:]).decode("utf-16-le")
+    return re.sub(r"[ \t]{2,}", " ", text).strip()
 
 
 class TelegramAdapter:
@@ -155,11 +168,15 @@ class TelegramAdapter:
 
     async def on_question(self, update, context) -> None:
         message = update.effective_message
-        await self._answer(message, context, _strip_mention(message.text, context.bot))
+        text = _strip_mention(message, context.bot)
+        if not text:
+            await self._reply(context, message, BARE_MENTION, self._root(message))
+            return
+        await self._answer(message, context, text)
 
     async def on_reply(self, update, context) -> None:
         message = update.effective_message
-        text = _strip_mention(message.text, context.bot)
+        text = _strip_mention(message, context.bot)
         if _TRACK.match(text):
             await self._track(message, context)
         else:
@@ -187,10 +204,12 @@ class TelegramAdapter:
         except Exception:
             log.exception("question run failed")
             await self._reply(context, message, RUN_FAILED, root)
+            await self._maybe_warn(context)
             return
+        reply_text = result.text if result.text and result.text.strip() else EMPTY_REPLY
         d.memory.append_thread(message.chat_id, root, "user", text)
-        d.memory.append_thread(message.chat_id, root, "assistant", result.text)
-        await self._reply(context, message, result.text, root, result.run_id)
+        d.memory.append_thread(message.chat_id, root, "assistant", reply_text)
+        await self._reply(context, message, reply_text, root, result.run_id)
         await self._maybe_warn(context)
 
     async def _track(self, message, context) -> None:
@@ -214,11 +233,13 @@ class TelegramAdapter:
         except Exception:
             log.exception("issue run failed")
             await self._reply(context, message, RUN_FAILED, root)
+            await self._maybe_warn(context)
             return
         found = _ISSUE_URL.search(result.text)
         if found:
             d.memory.link_issue(alert.id, found.group(0))
-        await self._reply(context, message, result.text, root, result.run_id)
+        body = result.text if result.text and result.text.strip() else EMPTY_REPLY
+        await self._reply(context, message, body, root, result.run_id)
         await self._maybe_warn(context)
 
     async def _maybe_warn(self, context) -> None:
@@ -247,6 +268,8 @@ class TelegramAdapter:
         def last(kind):
             return next((line(r) for r in runs if r.kind == kind), None)
 
+        last_monitor = d.memory.get_meta("last_monitor_run") or "never"
+
         day_ago = now - timedelta(hours=24)
         errors = sum(
             1
@@ -259,7 +282,7 @@ class TelegramAdapter:
             StatusData(
                 spent=d.budget.spent(month_key(now)),
                 cap=d.budget.monthly_usd,
-                last_monitor=last("alert"),
+                last_monitor=last_monitor,
                 last_review=last("review"),
                 recent_runs=[line(r) for r in runs[:5]],
                 errors_24h=errors,
@@ -282,15 +305,17 @@ class TelegramAdapter:
         if known is None and d.memory.alert_by_message(mid) is None:
             return
         run_id = known[1] if known else None
+        user_id = update.effective_user.id
         old = {getattr(r, "emoji", None) for r in reaction.old_reaction}
-        for r in reaction.new_reaction:
-            emoji = getattr(r, "emoji", None)
-            if emoji in old:
-                continue
-            if emoji == THUMBS_UP:
-                d.memory.add_feedback(str(mid), run_id, 1)
-            elif emoji == THUMBS_DOWN:
-                d.memory.add_feedback(str(mid), run_id, -1)
+        new = [getattr(r, "emoji", None) for r in reaction.new_reaction]
+        votes = {THUMBS_UP: 1, THUMBS_DOWN: -1}
+        thumbs = [e for e in new if e in votes]
+        fresh = [e for e in thumbs if e not in old]
+        chosen = (fresh or thumbs or [None])[-1]
+        if chosen is None:
+            d.memory.remove_feedback(str(mid), user_id)
+        else:
+            d.memory.add_feedback(str(mid), run_id, votes[chosen], user_id)
 
 
 def build_application(settings: Settings, deps: ChatDeps) -> Application:
@@ -300,7 +325,7 @@ def build_application(settings: Settings, deps: ChatDeps) -> Application:
     adapter.app = app
     app.bot_data["adapter"] = adapter
     app.add_handler(CommandHandler("status", adapter.on_status))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, adapter.on_message))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.UpdateType.MESSAGE, adapter.on_message))
     app.add_handler(MessageReactionHandler(adapter.on_reaction))
     return app
 

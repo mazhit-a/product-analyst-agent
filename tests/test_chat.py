@@ -2,12 +2,14 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from telegram import MessageEntity, ReactionTypeEmoji
+from telegram import Chat, Message, MessageEntity, ReactionTypeEmoji, User
 
 from analyst.budget import Budget
 from analyst.chat import (
     ALLOWED_UPDATES,
     CAPPED_REPLY,
+    EMPTY_REPLY,
+    RUN_FAILED,
     ChatDeps,
     TRACK_NOT_ALERT,
     build_application,
@@ -88,15 +90,22 @@ def ctx(bot=None):
 
 
 def msg(text, mid=1, *, user=USER, chat=CHAT, mention=True, reply_to=None, reply_from=None):
-    text = f"@{BOT_NAME} {text}" if mention else text
-    entities = (
-        [MessageEntity(MessageEntity.MENTION, 0, len(BOT_NAME) + 1)] if mention else []
-    )
+    chat_obj = Chat(chat, "supergroup")
+    if mention:
+        text = f"@{BOT_NAME} {text}"
+    entities = []
+    if mention:
+        pos = text.index("@")
+        off = len(text[:pos].encode("utf-16-le")) // 2
+        entities = [MessageEntity(MessageEntity.MENTION, off, len(BOT_NAME) + 1)]
     reply = None
     if reply_to is not None:
-        reply = SimpleNamespace(message_id=reply_to, from_user=SimpleNamespace(id=reply_from or BOT_ID))
-    m = SimpleNamespace(
-        text=text, entities=entities, message_id=mid, chat_id=chat, reply_to_message=reply
+        reply = Message(
+            reply_to, NOW, chat_obj, from_user=User(reply_from or BOT_ID, "b", True), text="x"
+        )
+    m = Message(
+        mid, NOW, chat_obj, from_user=User(user, "u", False), text=text,
+        entities=entities, reply_to_message=reply,
     )
     return SimpleNamespace(
         effective_chat=SimpleNamespace(id=chat),
@@ -225,6 +234,7 @@ async def test_status_makes_no_model_call(adapter, fake_harness, deps, memory):
     await adapter.on_status(msg("/status", mention=False), c)
     assert fake_harness.requests == []
     text = c.bot.sent[0]["text"]
+    assert "Last monitor run: never" in text
     assert "Budget" in text and "review" in text and "end_turn" in text
     assert "Alerts this month: 1 (\U0001F44D 1, \U0001F44E 0)" in text
 
@@ -238,7 +248,7 @@ async def test_reaction_recorded(adapter, memory):
     await adapter.on_reaction(reaction(4242, ["\U0001F44D"]), c)  # not a bot message
     await adapter.on_reaction(reaction(1001, ["\U0001F44E"], old=["\U0001F44E"]), c)  # unchanged
     with memory._conn() as db:
-        rows = [tuple(r) for r in db.execute("SELECT message_id, run_id, value FROM feedback")]
+        rows = [tuple(r) for r in db.execute("SELECT message_id, run_id, value FROM feedback_votes ORDER BY message_id")]
     assert rows == [("1001", 5, -1), ("500", None, 1)]
 
 
@@ -259,3 +269,67 @@ async def test_post_filters_and_splits(app, settings):
     joined = " ".join(s["text"] for s in bot.sent)
     assert "evil.example" not in joined and "demo-internal-abc" not in joined
     assert all(s["link_preview_options"].is_disabled and s["chat_id"] == CHAT for s in bot.sent)
+
+
+async def test_status_shows_last_monitor_run(adapter, memory):
+    memory.set_meta("last_monitor_run", "2026-03-10T11:55:00+00:00")
+    c = ctx()
+    await adapter.on_status(msg("/status", mention=False), c)
+    assert "Last monitor run: 2026-03-10T11:55:00+00:00" in c.bot.sent[0]["text"]
+
+
+async def test_emoji_prefixed_mention_detected_and_stripped(adapter, fake_harness):
+    c = ctx()
+    update = msg("why?", mid=10)
+    m = update.effective_message
+    # "\U0001F525 @bot why?": the emoji is two UTF-16 units, shifting the entity offset
+    text = f"\U0001F525 @{BOT_NAME} why?"
+    ent = MessageEntity(MessageEntity.MENTION, 3, len(BOT_NAME) + 1)
+    update.effective_message = Message(
+        10, NOW, m.chat, from_user=m.from_user, text=text, entities=[ent]
+    )
+    await adapter.on_message(update, c)
+    assert fake_harness.requests[0].content == "\U0001F525 why?"
+
+
+async def test_bare_mention_gets_hint(adapter, fake_harness):
+    c = ctx()
+    await adapter.on_message(msg("", mid=10), c)
+    assert fake_harness.requests == [] and "question" in c.bot.sent[0]["text"]
+
+
+async def test_empty_run_text_gets_fallback(adapter, fake_harness):
+    fake_harness.text = "  "
+    c = ctx()
+    await adapter.on_message(msg("q", mid=10), c)
+    assert c.bot.sent[0]["text"] == EMPTY_REPLY
+
+
+async def test_failed_run_still_checks_budget_warning(adapter, fake_harness, budget_over_ratio):
+    def boom(req):
+        raise RuntimeError("x")
+
+    fake_harness.run = boom
+    c = ctx()
+    await adapter.on_message(msg("q", mid=10), c)
+    texts = [s["text"] for s in c.bot.sent]
+    assert RUN_FAILED in texts and any("budget warning" in t for t in texts)
+
+
+async def test_votes_are_per_user_and_replaceable(adapter, memory):
+    memory.record_alert("fp", "500", "s", NOW)
+    c = ctx()
+    up, down = "\U0001F44D", "\U0001F44E"
+    await adapter.on_reaction(reaction(500, [up]), c)
+    await adapter.on_reaction(reaction(500, [down], old=[up]), c)
+    assert memory.alert_stats(NOW.replace(day=1)) == (1, 0, 1)
+    await adapter.on_reaction(reaction(500, [], old=[down]), c)
+    assert memory.alert_stats(NOW.replace(day=1)) == (1, 0, 0)
+
+
+def test_edited_messages_not_handled(app):
+    handler = next(h for h in app.handlers[0] if type(h).__name__ == "MessageHandler")
+    edited = SimpleNamespace()
+    from telegram import Update
+    u = Update(1, edited_message=msg("x").effective_message)
+    assert not handler.check_update(u)

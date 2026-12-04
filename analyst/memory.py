@@ -45,12 +45,14 @@ CREATE TABLE IF NOT EXISTS thread_turns (
     text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS thread_idx ON thread_turns (chat_id, root, id);
-CREATE TABLE IF NOT EXISTS feedback (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+CREATE TABLE IF NOT EXISTS feedback_votes (
     message_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
     run_id INTEGER,
-    value INTEGER NOT NULL
+    value INTEGER NOT NULL,
+    PRIMARY KEY (message_id, user_id)
 );
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS bot_messages (
     chat_id TEXT NOT NULL,
     message_id TEXT NOT NULL,
@@ -232,12 +234,33 @@ class Memory:
                 (chat_id, root, chat_id, root, THREAD_TURNS),
             )
 
-    def add_feedback(self, message_id: str, run_id: int | None, value: int) -> None:
+    def add_feedback(
+        self, message_id: str, run_id: int | None, value: int, user_id: int = 0
+    ) -> None:
+        """Record a user's current vote on a message; replaces that user's earlier vote."""
         with self._conn() as c:
             c.execute(
-                "INSERT INTO feedback (message_id, run_id, value) VALUES (?,?,?)",
-                (str(message_id), run_id, value),
+                "INSERT OR REPLACE INTO feedback_votes (message_id, user_id, run_id, value)"
+                " VALUES (?,?,?,?)",
+                (str(message_id), user_id, run_id, value),
             )
+
+    def remove_feedback(self, message_id: str, user_id: int = 0) -> None:
+        with self._conn() as c:
+            c.execute(
+                "DELETE FROM feedback_votes WHERE message_id=? AND user_id=?",
+                (str(message_id), user_id),
+            )
+
+    # key/value metadata
+    def set_meta(self, key: str, value: str) -> None:
+        with self._conn() as c:
+            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?,?)", (key, value))
+
+    def get_meta(self, key: str) -> str | None:
+        with self._conn() as c:
+            row = c.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else None
 
     # bot messages, once-per-thread notices and alert statistics (chat adapter)
     def record_bot_message(
@@ -275,7 +298,7 @@ class Memory:
                 "SELECT COUNT(*) FROM alerts WHERE created_at>=?", (iso(since),)
             ).fetchone()[0]
             rows = c.execute(
-                "SELECT f.value AS value, COUNT(*) AS n FROM feedback f"
+                "SELECT f.value AS value, COUNT(*) AS n FROM feedback_votes f"
                 " JOIN alerts a ON a.message_id=f.message_id AND a.created_at>=?"
                 " GROUP BY f.value",
                 (iso(since),),
