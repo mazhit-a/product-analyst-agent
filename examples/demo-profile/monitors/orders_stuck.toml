@@ -1,0 +1,12 @@
+name = "orders_stuck"
+metric = "stuck_orders"
+when = "stuck_orders >= 3"
+severity = "review"
+fingerprint = "orders_stuck:{status}"
+cooldown = "24h"
+headline = "{stuck_orders} orders still {status} after 48 hours"
+active_hours = "06-21"
+
+[params]
+hours = 48
+status = "new"

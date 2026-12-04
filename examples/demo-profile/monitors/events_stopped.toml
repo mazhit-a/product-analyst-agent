@@ -1,0 +1,10 @@
+name = "events_stopped"
+metric = "events_stopped"
+when = "events_prior_week >= 20"
+severity = "urgent"
+fingerprint = "stopped:{event}"
+cooldown = "24h"
+headline = "Event {event} has not been seen since {last_seen}"
+
+[params]
+hours = 24
