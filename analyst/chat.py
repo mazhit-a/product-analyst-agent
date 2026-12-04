@@ -9,7 +9,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Callable, Protocol
+from typing import Awaitable, Callable, Protocol
 
 from telegram import LinkPreviewOptions, Update
 from telegram.constants import MessageEntityType, ParseMode
@@ -55,6 +55,9 @@ TRACK_NOT_CONFIGURED = (
 )
 TRACK_IN_PROGRESS = "This alert is already being tracked; the issue link follows in this thread."
 EMPTY_REPLY = "I could not produce an answer for that. Please rephrase or try again."
+REVIEW_STARTED = "Running the weekly review now; it takes a few minutes."
+REVIEW_ALREADY_RUNNING = "A review is already running; it will be posted here when done."
+REVIEW_UNAVAILABLE = "The review is not available in this process."
 BARE_MENTION = "Ask me a question after the mention, or reply to one of my messages."
 RUN_FAILED = "Sorry, that run failed. Please try again later."
 THUMBS_UP, THUMBS_DOWN = "\U0001F44D", "\U0001F44E"
@@ -145,6 +148,9 @@ class TelegramAdapter:
     def __init__(self, deps: ChatDeps):
         self.deps = deps
         self.app: Application | None = None
+        # Set by the service after the jobs exist: the coroutine behind /review.
+        self.review_job: Callable[[], Awaitable[None]] | None = None
+        self._review_running = False
 
     # sending
     async def _send(self, bot, chat_id: int, text: str, reply_to: int | None) -> list[int]:
@@ -307,6 +313,25 @@ class TelegramAdapter:
                 None,
             )
 
+    async def on_review(self, update, context) -> None:
+        """``/review``: run the weekly review now (allowlisted users; one at a time)."""
+        if not is_allowed(update, self.deps.settings):
+            log.debug("ignored /review from disallowed chat or user")
+            return
+        message = update.effective_message
+        if self.review_job is None:
+            await self._send(context.bot, message.chat_id, REVIEW_UNAVAILABLE, message.message_id)
+            return
+        if self._review_running:
+            await self._send(context.bot, message.chat_id, REVIEW_ALREADY_RUNNING, message.message_id)
+            return
+        self._review_running = True
+        try:
+            await self._send(context.bot, message.chat_id, REVIEW_STARTED, message.message_id)
+            await self.review_job()
+        finally:
+            self._review_running = False
+
     async def on_status(self, update, context) -> None:
         d = self.deps
         if not is_allowed(update, d.settings):
@@ -382,6 +407,7 @@ def build_application(settings: Settings, deps: ChatDeps) -> Application:
     adapter.app = app
     app.bot_data["adapter"] = adapter
     app.add_handler(CommandHandler("status", adapter.on_status))
+    app.add_handler(CommandHandler("review", adapter.on_review))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.UpdateType.MESSAGE, adapter.on_message))
     app.add_handler(MessageReactionHandler(adapter.on_reaction))
     return app

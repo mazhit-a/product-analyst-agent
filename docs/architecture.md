@@ -17,7 +17,7 @@ outgoing filter ----------> every message and issue                    +-- githu
 
 | Component | What it does |
 | --- | --- |
-| Chat adapter | Telegram long polling. Accepts only the configured chats and users; anything else is ignored without a model call. Handles questions, replies to alerts, "track this", `/status` and thumbs reactions. Link previews are off. |
+| Chat adapter | Telegram long polling. Accepts only the configured chats and users; anything else is ignored without a model call. Handles questions, replies to alerts, "track this", `/status`, `/review` (run the weekly review now) and thumbs reactions. Link previews are off. |
 | Harness | Builds the system prompt (engine prompt, your `prompt/*.md`, your `metrics.md`) and runs the Anthropic SDK tool loop with per-run-kind iteration and cost limits. Model, effort, prices and tools come from a harness configuration file. |
 | Monitor engine | Runs the profile's declarative monitors (named query, condition, severity, fingerprint, cool-down, active hours). It uses no model; only urgent signals are handed to the model to investigate. |
 | Scheduler | Monitors every `schedule.monitor_interval_min` minutes, the weekly review, daily follow-ups on earlier recommendations, repository refresh every 6 hours, and the heartbeat. |

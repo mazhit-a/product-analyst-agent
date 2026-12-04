@@ -119,7 +119,8 @@ docker compose --env-file /etc/analyst/analyst.env -f deploy/compose.example.yam
 
 Install the log shipper and watchdog from [operations](operations.md) when you want
 log search and a silence alarm. Ask the agent a question in the chat to confirm it
-answers; `/status` shows its state.
+answers; `/status` shows its state; `/review` runs the weekly review immediately
+(it then covers the period since the last review, like a scheduled one).
 
 ## 6. First eval
 

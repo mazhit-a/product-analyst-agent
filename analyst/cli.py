@@ -411,7 +411,9 @@ def build_service(settings: Settings, profile: Profile):
     async def post(text: str, reply_to: int | None = None) -> int:
         return await chat.post(app, text, reply_to)
 
-    jobs.register_jobs(app.job_queue, jobs.Jobs(deps, post), profile)
+    scheduled = jobs.Jobs(deps, post)
+    jobs.register_jobs(app.job_queue, scheduled, profile)
+    app.bot_data["adapter"].review_job = scheduled.review
     return app
 
 

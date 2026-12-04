@@ -468,3 +468,42 @@ async def test_ignored_mention_is_logged_with_ids(adapter, fake_harness, caplog)
         await adapter.on_message(msg("q", chat=-1009999), c)
     assert c.bot.sent == [] and fake_harness.requests == []
     assert "chat -1009999 or user 7 is not allowed" in caplog.text
+
+
+async def test_review_command_runs_the_review_once(adapter):
+    from analyst.chat import REVIEW_ALREADY_RUNNING, REVIEW_STARTED
+
+    calls = []
+
+    async def fake_review():
+        calls.append(1)
+        # a second /review while this one runs is refused
+        await adapter.on_review(msg("/review", mention=False), c2)
+
+    c, c2 = ctx(), ctx()
+    adapter.review_job = fake_review
+    await adapter.on_review(msg("/review", mention=False), c)
+    assert calls == [1]
+    assert c.bot.sent[0]["text"] == REVIEW_STARTED
+    assert c2.bot.sent[0]["text"] == REVIEW_ALREADY_RUNNING
+    # and it can run again afterwards
+    await adapter.on_review(msg("/review", mention=False), ctx())
+    assert calls == [1, 1]
+
+
+async def test_review_command_ignores_disallowed_user(adapter):
+    calls = []
+
+    async def fake_review():
+        calls.append(1)
+
+    adapter.review_job = fake_review
+    c = ctx()
+    await adapter.on_review(msg("/review", user=8, mention=False), c)
+    assert calls == [] and c.bot.sent == []
+
+
+def test_application_registers_review_command(app):
+    commands = {c for h in app.handlers[0] if type(h).__name__ == "CommandHandler"
+                for c in h.commands}
+    assert {"status", "review"} <= commands
