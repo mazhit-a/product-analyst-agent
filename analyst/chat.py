@@ -185,7 +185,16 @@ class TelegramAdapter:
     # handlers
     async def on_message(self, update, context) -> None:
         if not is_allowed(update, self.deps.settings):
-            log.debug("ignored update from disallowed chat or user")
+            message = update.effective_message
+            if message is not None and message.text and _addressed(message, context.bot):
+                # Visible at INFO so a wrong ANALYST_CHAT_IDS / ANALYST_ALLOWED_USER_IDS
+                # (e.g. a group upgraded to a supergroup gets a new id) is easy to spot.
+                chat = getattr(update.effective_chat, "id", None)
+                user = getattr(update.effective_user, "id", None)
+                log.info("ignored a message to the bot: chat %s or user %s is not allowed "
+                         "(check ANALYST_CHAT_IDS and ANALYST_ALLOWED_USER_IDS)", chat, user)
+            else:
+                log.debug("ignored update from disallowed chat or user")
             return
         message = update.effective_message
         if message is None or not message.text or not _addressed(message, context.bot):

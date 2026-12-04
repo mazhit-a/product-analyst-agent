@@ -455,3 +455,13 @@ async def test_rejected_markup_falls_back_to_plain_text(adapter, fake_harness):
     await adapter.on_message(msg("q"), c)
     assert len(c.bot.sent) == 1 and c.bot.sent[0]["text"] == "Headline"
     assert "parse_mode" not in c.bot.sent[0]
+
+
+async def test_ignored_mention_is_logged_with_ids(adapter, fake_harness, caplog):
+    import logging
+
+    c = ctx()
+    with caplog.at_level(logging.INFO, logger="analyst.chat"):
+        await adapter.on_message(msg("q", chat=-1009999), c)
+    assert c.bot.sent == [] and fake_harness.requests == []
+    assert "chat -1009999 or user 7 is not allowed" in caplog.text
