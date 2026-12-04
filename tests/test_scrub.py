@@ -69,3 +69,8 @@ def test_secret_pair_with_secret_value_masked():
 def test_phone_does_not_swallow_following_date():
     out = scrub("+7 701 123 45 67 2026-12-03 19:11 err")
     assert out == "[PHONE] 2026-12-03 19:11 err", out
+
+
+def test_phone_with_parentheses_and_dashes():
+    assert scrub("+7 (701) 123-45-67 x") == "[PHONE] x"
+    assert scrub("+7 (701) 123-45-67 2026-12-03 19:11 err") == "[PHONE] 2026-12-03 19:11 err"
