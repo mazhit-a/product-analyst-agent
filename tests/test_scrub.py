@@ -15,8 +15,8 @@ def test_scrub_keeps_status_codes_and_timestamps():
 
 
 def test_scrub_labels_and_pairs():
-    out = scrub("user_id=998877 password=hunter2 uuid 3f2b1c9e-8d7a-4b6c-9e1f-0a2b3c4d5e6f")
-    assert "[ID]" in out and "hunter2" not in out and "[UUID]" in out
+    out = scrub("user_id=998877 password=hunter2xyz9 uuid 3f2b1c9e-8d7a-4b6c-9e1f-0a2b3c4d5e6f")
+    assert "[ID]" in out and "hunter2xyz9" not in out and "[UUID]" in out
 
 
 def test_drop_bodies():
@@ -38,3 +38,34 @@ def test_outgoing_filter_extra_patterns_and_lookalike_repo(demo_profile):
     out = outgoing_filter("host demo-internal-x9 https://github.com/acme/notes-evil/x.", demo_profile)
     assert "demo-internal-x9" not in out
     assert "notes-evil" not in out
+
+
+def test_links_with_query_or_other_paths_are_masked(demo_profile):
+    for url in ("https://github.com/acme/notes/issues/new?body=secret%20data",
+                "https://github.com/acme/notes/issues/4?x=a@b.co",
+                "https://github.com/acme/notes/blob/main/x.py",
+                "https://github.com/acme/notes/issues/4#frag"):
+        out = outgoing_filter(f"see {url} ok", demo_profile)
+        assert out == "see [LINK] ok", out
+
+
+def test_issue_and_pr_links_kept(demo_profile):
+    for url in ("https://github.com/acme/notes", "https://github.com/acme/notes/issues/12345",
+                "https://github.com/acme/notes/pull/7#issuecomment-99"):
+        assert outgoing_filter(f"see {url}.", demo_profile) == f"see {url}."
+
+
+def test_prose_not_masked():
+    for s in ("basic plan", "Basic plan upgrade", "token: expired", "password: required",
+              "Bearer token missing"):
+        assert scrub(s) == s
+
+
+def test_secret_pair_with_secret_value_masked():
+    assert scrub("api_key=abcd1234efgh") == "api_key=[SECRET]"
+    assert "AbCdEf" not in scrub("Authorization: Bearer AbCdEfGhIjKlMnOpQr")
+
+
+def test_phone_does_not_swallow_following_date():
+    out = scrub("+7 701 123 45 67 2026-12-03 19:11 err")
+    assert out == "[PHONE] 2026-12-03 19:11 err", out

@@ -7,21 +7,23 @@ host script, so it must not import pydantic or anything from ``analyst``.
 import re
 
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
-_BEARER = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
+_BEARER = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
 _PROVIDER_TOKEN = re.compile(
     r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b"
 )
 _SK = re.compile(r"\bsk-[A-Za-z0-9_-]+")
 _SECRET_PAIR = re.compile(
-    r"(?i)\b(password|passwd|secret|token|api[_-]?key|apikey|authorization)(\s*[=:]\s*)(?!\[)[^\s,;&\"']+"
+    r"(?i)\b(password|passwd|secret|token|api[_-]?key|apikey|authorization)(\s*[=:]\s*)(?!\[)([^\s,;&\"']{8,})"
 )
 _UUID = re.compile(
     r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
 )
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 _IPV6 = re.compile(r"(?<![\w:])(?:[0-9a-fA-F]{1,4}:){4,7}[0-9a-fA-F]{1,4}(?![\w:])")
-_PHONE = re.compile(r"(?<![\w+])\+\d[\d\s().-]{8,}\d")
+_PHONE = re.compile(
+    r"(?<![\w+])\+\d(?:[\s().-]?(?!\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2})\d){6,14}(?!\d)"
+)
 _PHONE_LOCAL = re.compile(
     r"(?<![\w.-])8[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}(?![\w-])"
 )
@@ -34,6 +36,20 @@ _BODY = re.compile(
 )
 
 
+def _looks_secret(value: str) -> bool:
+    return (
+        any(c.isdigit() for c in value)
+        or bool(re.fullmatch(r"[0-9a-fA-F]+", value))
+        or any(c in value for c in "+/=")
+    )
+
+
+def _mask_secret_pair(m: "re.Match[str]") -> str:
+    if _looks_secret(m.group(3)):
+        return f"{m.group(1)}{m.group(2)}[SECRET]"
+    return m.group(0)
+
+
 def scrub(text: str) -> str:
     """Mask emails, phones, tokens, secrets, IPs, UUIDs and numeric identifiers."""
     text = _EMAIL.sub("[EMAIL]", text)
@@ -41,7 +57,7 @@ def scrub(text: str) -> str:
     text = _JWT.sub("[TOKEN]", text)
     text = _PROVIDER_TOKEN.sub("[TOKEN]", text)
     text = _SK.sub("[SECRET]", text)
-    text = _SECRET_PAIR.sub(lambda m: f"{m.group(1)}{m.group(2)}[SECRET]", text)
+    text = _SECRET_PAIR.sub(_mask_secret_pair, text)
     text = _UUID.sub("[UUID]", text)
     text = _IPV4.sub("[IP]", text)
     text = _IPV6.sub("[IP]", text)
@@ -66,8 +82,11 @@ def drop_bodies(line: str) -> str | None:
 
 def _allowed_link(url: str, repos: list[str]) -> bool:
     for repo in repos:
-        base = f"https://github.com/{repo}"
-        if url.startswith(base) and url[len(base) :][:1] in (("",) + tuple("/?#")):
+        pattern = (
+            r"https://github\.com/" + re.escape(repo)
+            + r"(?:/(?:issues|pull)/\d+(?:#issuecomment-\d+)?)?"
+        )
+        if re.fullmatch(pattern, url):
             return True
     return False
 
