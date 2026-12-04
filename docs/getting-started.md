@@ -85,6 +85,13 @@ should see replies. Find the chat id and each teammate's user id. Write the env 
 
 ## 5. Check, then start
 
+First make the state directories writable by the container user (uid 10001):
+`sudo mkdir -p /srv/analyst/data /srv/analyst/repos && sudo chown -R 10001:10001 /srv/analyst/data /srv/analyst/repos`
+(or set `user:` in Compose to the directories' owner). To reach a database on the host,
+uncomment `extra_hosts` in the compose file and use `host.docker.internal` in
+`ANALYST_DATABASE_URL`; for another container, join its Docker network (`networks:`) and
+use its service name. Add the same `--network` flag to `docker run` for `check-profile`.
+
 ```sh
 docker run --rm --env-file /etc/analyst/analyst.env \
   -v /srv/analyst/profile:/profile:ro product-analyst-agent analyst check-profile

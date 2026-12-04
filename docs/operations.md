@@ -16,6 +16,17 @@ static profile checks and refuses to start on a broken profile, naming file and 
 Bot polling is started with the update types it needs, including message reactions,
 so thumbs feedback works without any extra configuration.
 
+Bind-mounted `/data` and `/repos` must be writable by the container user (uid 10001);
+Docker creates missing host directories owned by root, which breaks `memory.db`, the
+heartbeat and clones (and makes the healthcheck fail):
+
+```sh
+sudo mkdir -p /srv/analyst/data /srv/analyst/repos
+sudo chown -R 10001:10001 /srv/analyst/data /srv/analyst/repos
+```
+
+Alternatively set `user: "<uid>:<gid>"` on the service to match the directories' owner.
+
 Mounts: the profile read-only at `/profile`; `/data` (writable: `memory.db`, the
 `heartbeat` file, eval runs); `/repos` (clones); `/logs` read-only (shipped logs).
 

@@ -80,3 +80,8 @@ def test_dockerfile_is_non_root_with_git_and_healthcheck():
     assert re.search(r"^USER\s+(?!root)\S+", text, re.M)
     assert "git" in text and "HEALTHCHECK" in text and "/data/heartbeat" in text
     assert "docker.io" not in text and "docker-ce" not in text
+
+
+def test_docs_explain_data_directory_ownership():
+    for name in ("operations.md", "getting-started.md"):
+        assert "10001" in (DOCS / name).read_text(encoding="utf-8"), name

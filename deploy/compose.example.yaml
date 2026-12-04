@@ -17,6 +17,9 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    # /data and /repos must be writable by uid 10001 (the image user), or set `user:`:
+    #   sudo mkdir -p /srv/analyst/data /srv/analyst/repos
+    #   sudo chown -R 10001:10001 /srv/analyst/data /srv/analyst/repos
     volumes:
       - /srv/analyst/profile:/profile:ro   # your profile (`analyst init` writes it)
       - /srv/analyst/data:/data            # memory.db, budget ledger, heartbeat, eval runs
