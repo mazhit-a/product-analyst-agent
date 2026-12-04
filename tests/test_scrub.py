@@ -88,3 +88,49 @@ def test_bot_token_masked_with_bot_prefix_and_word_prefix():
     for text in (f"bot123456789:{secret}", f"x_bot123456789:{secret}", f"token=abc123456789:{secret}"):
         assert secret not in scrub(text), text
     assert scrub("at 12:30:45 on port 5432") == "at 12:30:45 on port 5432"
+
+
+# --- URL-like tokens (final review) -----------------------------------------------
+
+def test_url_masking_bypasses_are_closed(demo_profile):
+    cases = {
+        "[t](HTTPS://evil.example/x)": "[t]([LINK])",
+        "![x](//evil.example/a.png?d=c2VjcmV0)": "![x]([LINK])",
+        "go www.evil.example/c?d=1 now": "go [LINK] now",
+        "go WWW.evil.example now": "go [LINK] now",
+        "evil.example/q?d=x": "[LINK]",
+        "see Evil.Example/path.": "see [LINK].",
+        "ftp://evil.example/f": "[LINK]",
+        "s3://bucket/key and ws://evil.example:8080/x": "[LINK] and [LINK]",
+        "(evil.example:8443/x)": "([LINK])",
+    }
+    for text, expected in cases.items():
+        assert outgoing_filter(text, demo_profile) == expected, text
+
+
+def test_ordinary_text_is_not_a_link(demo_profile):
+    for text in ("e.g. the export", "i.e. v1.2 and 2.4.0/ios", "see analyst/db.py and db.py",
+                 "did you edit profile.toml?", "src/app.module.ts:42 failed",
+                 "x = 1 // comment.here", "ratio 3/4 at 12:30", "foo.bar", "and/or"):
+        assert outgoing_filter(text, demo_profile) == text, text
+
+
+def test_allowlisted_links_still_kept_with_new_masking(demo_profile):
+    text = "Filed https://github.com/acme/notes/issues/12, see https://github.com/acme/notes/pull/3."
+    assert outgoing_filter(text, demo_profile) == text
+    # The allowlist is exact: another scheme, host case or repo is masked.
+    assert outgoing_filter("HTTPS://github.com/acme/notes", demo_profile) == "[LINK]"
+    assert outgoing_filter("github.com/acme/notes/issues/1", demo_profile) == "[LINK]"
+
+
+def test_extra_patterns_compiled_once(demo_profile, monkeypatch):
+    import re as re_mod
+    from analyst import scrub as scrub_mod
+
+    scrub_mod._compiled.cache_clear()
+    calls = []
+    real = re_mod.compile
+    monkeypatch.setattr(scrub_mod.re, "compile", lambda p, *a: calls.append(p) or real(p, *a))
+    for _ in range(3):
+        outgoing_filter("host demo-internal-x9", demo_profile)
+    assert calls.count("demo-internal-[a-z0-9]+") == 1

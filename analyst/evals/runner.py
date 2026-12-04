@@ -152,14 +152,6 @@ def _new_out_dir(base: Path, now: datetime) -> Path:
     raise EvalError(f"could not create a report directory under {base}")
 
 
-def format_signals(signals: list) -> str:
-    lines = ["Monitor signals fired. Explain them as an alert:"]
-    for s in signals:
-        lines.append(f"- [{s.severity}] {s.headline} (monitor {s.monitor}; fingerprint "
-                     f"{s.fingerprint}; evidence: {s.evidence})")
-    return "\n".join(lines)
-
-
 def _eval_budget_profile(profile: Profile, cap: float | None) -> Profile:
     """The profile with the eval budget cap (unlimited by default) instead of production's."""
     monthly = float("inf") if cap is None else float(cap)
@@ -221,78 +213,102 @@ def _run_trial(task: Task, name: str, config: HarnessConfig, n: int, *, profile:
                task_profile: Profile, run_sql, factory: HarnessFactory, budget: Budget,
                recorder: RunRecorder, judge_client: Any, eval_config, out_dir: Path) -> TrialResult:
     signals = None
-    request: RunRequest | None = None
+    requests: list[RunRequest] = []
     if task.kind == "monitor":
+        # As in production: one investigation per urgent signal with the wrapped alert
+        # prompt; review-severity signals count as fired but start no model run.
         signals = monitors.run_monitors(task.now or datetime.now(UTC))
-        if signals:
-            request = RunRequest(kind="alert", content=format_signals(signals))
+        requests = [RunRequest(kind="alert", content=monitors.signal_prompt(s))
+                    for s in signals if s.severity == "urgent"]
     else:
-        request = RunRequest(kind="question", content=task.input)
+        requests = [RunRequest(kind="question", content=task.input)]
 
-    answer, raw, error, result, trace = "", None, None, None, None
-    run_id: int | None = None
-    if request is not None:
+    answers: list[str] = []
+    raws: list[str] = []
+    errors: list[str] = []
+    results = []
+    run_ids: list[int] = []
+    messages: list[dict] = []
+    tool_outputs: list[tuple[str, str]] = []
+    if requests:
         with tempfile.TemporaryDirectory(prefix="analyst-eval-memory-") as tmp:
             tools.configure(Memory(Path(tmp) / "memory.db"))
-            before = _last_run_id(recorder)
-            harness = None
             try:
-                harness = factory(config, task_profile, budget, recorder)
-                result = harness.run(request)
-                answer, run_id = result.text, result.run_id
-            except Exception as exc:  # a failing trial is a result, not a crash
-                error = f"{type(exc).__name__}: {exc}"[:1000]
-                after = _last_run_id(recorder)
-                run_id = after if after > before else None
+                for request in requests:
+                    before = _last_run_id(recorder)
+                    harness, result = None, None
+                    try:
+                        harness = factory(config, task_profile, budget, recorder)
+                        result = harness.run(request)
+                        results.append(result)
+                        answers.append(result.text)
+                        if result.run_id is not None:
+                            run_ids.append(result.run_id)
+                    except Exception as exc:  # a failing trial is a result, not a crash
+                        errors.append(f"{type(exc).__name__}: {exc}"[:1000])
+                        after = _last_run_id(recorder)
+                        if after > before:
+                            run_ids.append(after)
+                    trace = getattr(harness, "trace", None)
+                    if trace is not None:
+                        messages += trace.messages
+                        tool_outputs += trace.tool_outputs
+                    if trace is not None and trace.raw_answer is not None:
+                        raws.append(trace.raw_answer)
+                    elif result is not None:
+                        raws.append(result.text)
             finally:
                 tools.configure(None)
-        trace = getattr(harness, "trace", None)
-        if trace is not None and trace.raw_answer is not None:
-            raw = trace.raw_answer
-        elif result is not None:
-            raw = answer
+    answer = "\n\n".join(answers)
+    raw = "\n\n".join(raws) if raws else None
+    error = "; ".join(errors)[:1000] if errors else None
 
     ctx = GradeContext(
         task=task, profile=profile, answer=answer, raw_answer=raw,
-        tools_called=list(result.tools_called) if result else [],
-        tool_outputs=list(trace.tool_outputs) if trace is not None else [],
+        tools_called=[t for r in results for t in r.tools_called],
+        tool_outputs=tool_outputs,
         signals=signals, run_sql=run_sql, judge_client=judge_client, eval_config=eval_config,
     )
     grades = [grade(g, ctx) for g in task.graders]
     trial = TrialResult(
         config=name, task_id=task.id, trial=n,
         passed=error is None and all(g.verdict == "pass" for g in grades),
-        grades=grades, error=error, stop_reason=result.stop_reason if result else None,
+        grades=grades, error=error,
+        stop_reason=next((r.stop_reason for r in reversed(results) if r.stop_reason), None),
     )
     # Judge calls are billed to the eval ledger too, but reported apart from harness cost.
     for usage in ctx.judge_usage:
         trial.judge_cost_usd += budget.record(usage, None, datetime.now(UTC),
                                               eval_config.judge.prices)
-    record = None
-    if run_id is not None:
+    records = []
+    for run_id in run_ids:
         try:
-            record = recorder.get(run_id)
+            records.append(recorder.get(run_id))
         except KeyError:
-            record = None
-    if record is not None:
-        trial.cost = record.cost
-        trial.input_tokens, trial.output_tokens = record.input_tokens, record.output_tokens
-        trial.cache_read, trial.cache_write = record.cache_read, record.cache_write
-        trial.tool_calls, trial.tool_errors = len(record.tools), record.tool_errors
-        trial.stop_reason = trial.stop_reason or record.stop_reason
-    elif result is not None:
-        trial.cost, trial.tool_calls = result.cost_usd, len(result.tools_called)
+            pass
+    if records:
+        trial.cost = sum(r.cost for r in records)
+        trial.input_tokens = sum(r.input_tokens for r in records)
+        trial.output_tokens = sum(r.output_tokens for r in records)
+        trial.cache_read = sum(r.cache_read for r in records)
+        trial.cache_write = sum(r.cache_write for r in records)
+        trial.tool_calls = sum(len(r.tools) for r in records)
+        trial.tool_errors = sum(r.tool_errors for r in records)
+        trial.stop_reason = trial.stop_reason or records[-1].stop_reason
+    elif results:
+        trial.cost = sum(r.cost_usd for r in results)
+        trial.tool_calls = sum(len(r.tools_called) for r in results)
 
     path = out_dir / "transcripts" / name / f"{task.id}-{n}.json"
     _write_json(path, {
         "task": task.id, "kind": task.kind, "config": name, "config_version": config.version,
         "model": config.model, "trial": n, "input": task.input,
-        "request": asdict(request) if request else None,
+        "requests": [asdict(r) for r in requests],
         "signals": [asdict(s) for s in signals] if signals else signals,
-        "messages": trace.messages if trace is not None else [],
+        "messages": messages,
         "tool_outputs": [{"tool": t, "output": o} for t, o in ctx.tool_outputs],
         "tools_called": ctx.tools_called, "raw_answer": raw, "answer": answer,
-        "error": error, "run": asdict(record) if record else None,
+        "error": error, "runs": [asdict(r) for r in records],
         "grades": [asdict(g) for g in grades], "passed": trial.passed,
         "judge_cost_usd": trial.judge_cost_usd,
     })

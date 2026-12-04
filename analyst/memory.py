@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS alerts (
     message_id TEXT NOT NULL,
     summary TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    issue_url TEXT
+    issue_url TEXT,
+    evidence TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS alerts_fp ON alerts (fingerprint, created_at);
 CREATE INDEX IF NOT EXISTS alerts_msg ON alerts (message_id);
@@ -60,6 +61,14 @@ CREATE TABLE IF NOT EXISTS bot_messages (
     run_id INTEGER,
     PRIMARY KEY (chat_id, message_id)
 );
+CREATE TABLE IF NOT EXISTS pending_alerts (
+    fingerprint TEXT PRIMARY KEY,
+    text TEXT NOT NULL,
+    headline TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    run_id INTEGER,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS thread_notices (
     chat_id TEXT NOT NULL,
     root TEXT NOT NULL,
@@ -77,6 +86,19 @@ class Alert:
     summary: str
     created_at: str
     issue_url: str | None
+    evidence: str = ""
+
+
+@dataclass(frozen=True)
+class PendingAlert:
+    """An investigated alert whose post has not succeeded yet."""
+
+    fingerprint: str
+    text: str
+    headline: str
+    evidence: str
+    run_id: int | None
+    created_at: str
 
 
 @dataclass(frozen=True)
@@ -107,8 +129,11 @@ def _like(text: str) -> str:
 class Memory:
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        with self._conn():
-            pass
+        with self._conn() as c:
+            # Stores created before alerts kept their evidence.
+            cols = {r["name"] for r in c.execute("PRAGMA table_info(alerts)")}
+            if "evidence" not in cols:
+                c.execute("ALTER TABLE alerts ADD COLUMN evidence TEXT NOT NULL DEFAULT ''")
 
     def _conn(self):
         return connect(self.path, _SCHEMA)
@@ -125,14 +150,37 @@ class Memory:
             ).fetchone()
         return row is not None
 
-    def record_alert(self, fingerprint: str, message_id: str, summary: str, now: datetime) -> int:
+    def record_alert(self, fingerprint: str, message_id: str, summary: str, now: datetime,
+                     evidence: str = "") -> int:
         with self._conn() as c:
             cur = c.execute(
-                "INSERT INTO alerts (fingerprint, message_id, summary, created_at)"
-                " VALUES (?,?,?,?)",
-                (fingerprint, str(message_id), summary, iso(now)),
+                "INSERT INTO alerts (fingerprint, message_id, summary, created_at, evidence)"
+                " VALUES (?,?,?,?,?)",
+                (fingerprint, str(message_id), summary, iso(now), evidence),
             )
             return cur.lastrowid
+
+    def save_pending_alert(self, fingerprint: str, text: str, headline: str, evidence: str,
+                           run_id: int | None, now: datetime) -> None:
+        """Keep an investigated alert until its post succeeds (no second model run)."""
+        with self._conn() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO pending_alerts"
+                " (fingerprint, text, headline, evidence, run_id, created_at)"
+                " VALUES (?,?,?,?,?,?)",
+                (fingerprint, text, headline, evidence, run_id, iso(now)),
+            )
+
+    def pending_alert(self, fingerprint: str) -> PendingAlert | None:
+        with self._conn() as c:
+            row = c.execute(
+                "SELECT * FROM pending_alerts WHERE fingerprint=?", (fingerprint,)
+            ).fetchone()
+        return PendingAlert(**dict(row)) if row else None
+
+    def drop_pending_alert(self, fingerprint: str) -> None:
+        with self._conn() as c:
+            c.execute("DELETE FROM pending_alerts WHERE fingerprint=?", (fingerprint,))
 
     def alert_by_message(self, message_id: str) -> Alert | None:
         with self._conn() as c:
@@ -142,9 +190,13 @@ class Memory:
             ).fetchone()
         return Alert(**dict(row)) if row else None
 
-    def link_issue(self, alert_id: int, url: str) -> None:
+    def link_issue(self, alert_id: int, url: str) -> bool:
+        """Link an issue to an alert unless one is linked already; True if linked now."""
         with self._conn() as c:
-            c.execute("UPDATE alerts SET issue_url=? WHERE id=?", (url, alert_id))
+            cur = c.execute(
+                "UPDATE alerts SET issue_url=? WHERE id=? AND issue_url IS NULL", (url, alert_id)
+            )
+            return cur.rowcount == 1
 
     # findings and recommendations
     def add_finding(self, kind: str, summary: str, evidence: str) -> int:
@@ -165,6 +217,17 @@ class Memory:
                 (pat, pat, pat, limit),
             ).fetchall()
         return [Finding(**dict(r)) for r in rows]
+
+    def findings_after(self, after_id: int, limit: int) -> tuple[list[Finding], int]:
+        """Oldest-first findings with id > ``after_id`` (at most ``limit``) and the total count."""
+        with self._conn() as c:
+            total = c.execute(
+                "SELECT COUNT(*) FROM findings WHERE id>?", (after_id,)
+            ).fetchone()[0]
+            rows = c.execute(
+                "SELECT * FROM findings WHERE id>? ORDER BY id LIMIT ?", (after_id, limit)
+            ).fetchall()
+        return [Finding(**dict(r)) for r in rows], total
 
     def add_recommendation(
         self,
@@ -290,6 +353,13 @@ class Memory:
                 (str(chat_id), str(root), kind),
             )
             return cur.rowcount == 1
+
+    def clear_notice(self, chat_id: str, root: str, kind: str) -> None:
+        with self._conn() as c:
+            c.execute(
+                "DELETE FROM thread_notices WHERE chat_id=? AND root=? AND kind=?",
+                (str(chat_id), str(root), kind),
+            )
 
     def alert_stats(self, since: datetime) -> tuple[int, int, int]:
         """``(alerts, thumbs up, thumbs down)`` for alerts created at or after ``since``."""

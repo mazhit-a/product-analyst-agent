@@ -1,7 +1,7 @@
 name = "orders_stuck"
 metric = "stuck_orders"
 when = "stuck_orders >= 3"
-severity = "review"
+severity = "urgent"
 fingerprint = "orders_stuck:{status}"
 cooldown = "24h"
 headline = "{stuck_orders} orders still {status} after 48 hours"

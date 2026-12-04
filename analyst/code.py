@@ -10,6 +10,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from analyst.profile import env_refs, expand_env
+
 TIMEOUT_S = 20
 CLONE_TIMEOUT_S = 180
 MAX_LINES = 400
@@ -194,18 +196,37 @@ def refresh_repos(profile) -> dict[str, str]:
             result[repo.name] = "error: invalid repo name"
             continue
         try:
+            url = expand_env(repo.url)
+        except KeyError as exc:
+            result[repo.name] = f"error: repos url: {exc.args[0]}"
+            continue
+        try:
             if not (dest / ".git").exists():
                 proc = _git(
-                    ["clone", f"--depth={FETCH_DEPTH}", "--", repo.url, str(dest)],
+                    ["clone", f"--depth={FETCH_DEPTH}", "--", url, str(dest)],
                     _repos_dir,
                     CLONE_TIMEOUT_S,
                 )
             else:
-                proc = _git(["fetch", f"--depth={FETCH_DEPTH}", "origin"], dest, CLONE_TIMEOUT_S)
+                proc = None
+                if url != repo.url:
+                    # Pick up a rotated token kept in the environment.
+                    proc = _git(["remote", "set-url", "origin", url], dest)
+                if proc is None or proc.returncode == 0:
+                    proc = _git(["fetch", f"--depth={FETCH_DEPTH}", "origin"], dest,
+                                CLONE_TIMEOUT_S)
                 if proc.returncode == 0:
                     proc = _git(["reset", "--hard", "origin/HEAD"], dest, CLONE_TIMEOUT_S)
             if proc.returncode != 0:
-                result[repo.name] = f"error: {proc.stderr.strip()[:300]}"
+                # git may quote the remote URL: never let an expanded token reach a log.
+                err = proc.stderr.strip()
+                if url != repo.url:
+                    err = err.replace(url, repo.url)
+                    for name in env_refs(repo.url):
+                        value = os.environ.get(name, "")
+                        if len(value) >= 4:
+                            err = err.replace(value, "[REDACTED]")
+                result[repo.name] = f"error: {err[:300]}"
                 continue
             sha = _git(["rev-parse", "--short", "HEAD"], dest)
             result[repo.name] = sha.stdout.strip()

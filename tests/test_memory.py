@@ -80,3 +80,32 @@ def test_feedback_upserts_per_user(tmp_path):
     m.remove_feedback("m1", 2)
     with m._conn() as c:
         assert [tuple(r) for r in c.execute("SELECT user_id, value FROM feedback_votes")] == [(1, -1)]
+
+
+def test_old_alerts_table_gains_evidence_column(tmp_path):
+    import sqlite3
+    from datetime import UTC, datetime
+    from analyst.memory import Memory
+
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as c:
+        c.execute("CREATE TABLE alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, fingerprint TEXT"
+                  " NOT NULL, message_id TEXT NOT NULL, summary TEXT NOT NULL, created_at TEXT"
+                  " NOT NULL, issue_url TEXT)")
+        c.execute("INSERT INTO alerts (fingerprint, message_id, summary, created_at)"
+                  " VALUES ('fp', '1', 's', '2026-01-01T00:00:00+00:00')")
+    mem = Memory(path)
+    assert mem.alert_by_message("1").evidence == ""
+    mem.record_alert("fp2", "2", "s2", datetime(2026, 1, 2, tzinfo=UTC), evidence="x=1")
+    assert mem.alert_by_message("2").evidence == "x=1"
+
+
+def test_link_issue_only_once(tmp_path):
+    from datetime import UTC, datetime
+    from analyst.memory import Memory
+
+    mem = Memory(tmp_path / "m.db")
+    aid = mem.record_alert("fp", "1", "s", datetime(2026, 1, 1, tzinfo=UTC))
+    assert mem.link_issue(aid, "https://github.com/a/b/issues/1") is True
+    assert mem.link_issue(aid, "https://github.com/a/b/issues/2") is False
+    assert mem.alert_by_message("1").issue_url.endswith("/issues/1")

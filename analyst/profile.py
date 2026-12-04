@@ -1,10 +1,12 @@
 """Company profile: schema and loader for ``profile.toml`` plus its text files."""
 
+import os
+import re
 import tomllib
 import warnings
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 
 class ProfileError(Exception):
@@ -30,13 +32,45 @@ class PrivacyConfig(_Section):
     extra_patterns: list[str] = []
     deny_terms: list[str] = []
 
+    @field_validator("extra_patterns")
+    @classmethod
+    def _compile_patterns(cls, patterns: list[str]) -> list[str]:
+        for i, pattern in enumerate(patterns):
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"item {i}: invalid regular expression {pattern!r}: {exc}") from None
+        return patterns
+
 
 class LogsConfig(_Section):
     containers: list[str] = []
 
 
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def env_refs(text: str) -> list[str]:
+    """Names of the ``${NAME}`` references in ``text``."""
+    return _ENV_REF.findall(text)
+
+
+def expand_env(text: str) -> str:
+    """Replace ``${NAME}`` references from the environment; KeyError names a missing one."""
+
+    def sub(m: "re.Match[str]") -> str:
+        value = os.environ.get(m.group(1))
+        if value is None:
+            raise KeyError(f"environment variable {m.group(1)} is not set")
+        return value
+
+    return _ENV_REF.sub(sub, text)
+
+
 class RepoConfig(_Section):
     name: str
+    # May reference environment variables as ``${NAME}`` (a token kept out of
+    # profile.toml); expanded only when git runs, never logged.
     url: str
 
 

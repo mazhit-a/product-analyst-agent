@@ -22,9 +22,12 @@ workspaces = 5
 containers = []            # container names the host log shipper writes
 
 # One block per repository the agent may read; uncomment and fill in.
+# Prefer an SSH deploy key (git@github.com:your-org/your-app.git). For HTTPS with a
+# token, reference an environment variable; never write the token here:
+#   url = "https://x-access-token:${REPO_TOKEN}@github.com/your-org/your-app.git"
 # [[repos]]
 # name = "app"
-# url = "https://github.com/your-org/your-app.git"
+# url = "git@github.com:your-org/your-app.git"
 
 [github]
 repos = []                 # "owner/repo" values the "track this" issue tool may use

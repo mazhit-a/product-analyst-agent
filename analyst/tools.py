@@ -379,7 +379,8 @@ def _make_memory_tools() -> list[Tool]:
             _obj({"text": {"type": "string"},
                   "limit": {"type": "integer", "description": "Max results (default 10)."}},
                  ["text"]),
-            memory_search, False, hint,
+            # Findings hold raw row values (monitor evidence) and model-quoted tool output.
+            memory_search, True, hint,
         ),
         Tool(
             "memory_record",
@@ -446,9 +447,10 @@ def _make_issue_tool(profile: Profile) -> Tool:
 
 
 def build_tools(profile: Profile, allow_issues: bool) -> list[Tool]:
-    """All tools for a run; ``github_issue`` only in a human "track this" run."""
+    """All tools for a run; ``github_issue`` only in a human "track this" run and only
+    when ``github.repos`` lists at least one repository."""
     out = [*_make_db_tools(profile), _make_log_tool(profile), *_make_code_tools(profile),
            *_make_memory_tools()]
-    if allow_issues:
+    if allow_issues and profile.github.repos:
         out.append(_make_issue_tool(profile))
     return out

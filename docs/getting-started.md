@@ -77,7 +77,9 @@ docker run --rm -u "$(id -u):$(id -g)" -v /srv/analyst:/work product-analyst-age
 ## 4. Telegram and secrets
 
 Create a bot with BotFather, add it to the team chat, and disable privacy mode if it
-should see replies. Find the chat id and each teammate's user id. Write the env file
+should see replies. Make the bot a **chat administrator** (no extra rights needed):
+Telegram sends message reactions in groups only to administrator bots, and without
+them thumbs feedback on alerts and answers is never counted. Find the chat id and each teammate's user id. Write the env file
 (mode 600) with the variables in [operations](operations.md#environment-variables):
 `ANALYST_DATABASE_URL` (the read-only role), `ANALYST_ANTHROPIC_API_KEY`,
 `ANALYST_TELEGRAM_TOKEN`, `ANALYST_CHAT_IDS`, `ANALYST_ALLOWED_USER_IDS`, and

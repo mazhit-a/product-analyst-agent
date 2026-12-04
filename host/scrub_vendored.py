@@ -4,6 +4,7 @@ Standard library only: this file is vendored byte-identical into a stdlib-only
 host script, so it must not import pydantic or anything from ``analyst``.
 """
 
+import functools
 import re
 
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
@@ -32,7 +33,22 @@ _PHONE_LOCAL = re.compile(
 _PATH_ID = re.compile(r"(?<=/)\d{4,}(?=/|$|[?#\s\"'),;])")
 _ID_PAIR = re.compile(r"(?i)\b([A-Za-z_]*id)=\d{4,}")
 _HEX_KEY = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{32,}(?![0-9A-Za-z])")
-_URL = re.compile(r"https?://[^\s<>\"')\]]+")
+# URL-like tokens masked in outgoing text, case-insensitively: any scheme
+# ("ftp://", "HTTPS://"), protocol-relative "//host.tld", "www." and a bare
+# "domain.tld" directly followed by a path ("/") or a query ("?x"). A bare domain
+# without a path or query ("example.com") is NOT masked: it cannot be told apart
+# from file names such as "db.py". The bare form needs letters-only TLDs and no
+# "/", ".", "@" or word character before it, so "analyst/db.py", "v1.2" and "e.g."
+# stay; a phrase like "Node.js/TypeScript" is masked as a link (accepted trade-off).
+_URL_CHARS = r"[^\s<>\"')\]]"
+_URL = re.compile(
+    r"(?i)(?:"
+    r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://"
+    r"|(?<![\w/:.])//(?=[a-z0-9-]+(?:\.[a-z0-9-]+)+)"
+    r"|(?<![\w@./-])www\."
+    r"|(?<![\w@./-])(?=(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/|\?" + _URL_CHARS + r"))"
+    r")" + _URL_CHARS + r"+"
+)
 _BODY = re.compile(
     r"(?i)(?:\b(?:request|response|req|resp|http)[_ -]?body\b|[\"']?\bbody[\"']?\s*[=:]|\bpayload\b\s*[=:]|\bpost data\b)"
 )
@@ -102,13 +118,19 @@ def _filter_segment(text: str, patterns: list[re.Pattern]) -> str:
     return text
 
 
+@functools.lru_cache(maxsize=64)
+def _compiled(patterns: tuple[str, ...]) -> tuple[re.Pattern, ...]:
+    """Compile the profile's extra patterns once (validated when the profile loads)."""
+    return tuple(re.compile(p) for p in patterns)
+
+
 def outgoing_filter(text: str, profile) -> str:
     """Final filter for every outgoing message or issue.
 
     ``profile`` is duck-typed: only ``profile.privacy.extra_patterns`` and
     ``profile.github.repos`` are read.
     """
-    patterns = [re.compile(p) for p in profile.privacy.extra_patterns]
+    patterns = _compiled(tuple(profile.privacy.extra_patterns))
     repos = list(profile.github.repos)
     out: list[str] = []
     pos = 0

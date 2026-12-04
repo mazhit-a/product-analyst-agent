@@ -156,7 +156,7 @@ def run_select(sql: str, params: dict | None = None, row_cap: int = 200) -> Quer
     # Read-only and timeout are also set at connection level so they survive a
     # COMMIT; the server rejects multiple statements because the call is prepared.
     options = "-c default_transaction_read_only=on -c statement_timeout=30000"
-    with psycopg.connect(_state["url"], options=options) as conn:
+    with psycopg.connect(_state["url"], options=options, connect_timeout=10) as conn:
         with conn.cursor() as cur:
             cur.execute("SET TRANSACTION READ ONLY")
             cur.execute("SET LOCAL statement_timeout = '30s'")

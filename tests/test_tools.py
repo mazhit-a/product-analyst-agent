@@ -69,7 +69,7 @@ def test_tool_names_and_trust(demo_profile, memory):
     assert names(ts) == READ_TOOLS
     untrusted = {t.name for t in ts if t.untrusted}
     assert untrusted == {"db_query", "db_metric", "logs_search", "code_search",
-                         "code_read", "code_history"}
+                         "code_read", "code_history", "memory_search"}
     for t in ts:
         assert isinstance(t, Tool) and t.description
         assert t.input_schema["type"] == "object"
@@ -145,7 +145,7 @@ def test_memory_record_and_search(tool_by_name, memory):
     assert memory.due_recommendations(date(2026, 3, 21))[0].metric_params == {"weeks": 1}
     found = tool_by_name("memory_search").call(text="payments")
     assert "Card payments fail" in found and f"#{fid}" in found
-    assert tool_by_name("memory_search").call(text="zzz") == "No matching findings."
+    assert tool_by_name("memory_search").call(text="zzz") == wrap_untrusted("No matching findings.")
     err = tool_by_name("memory_record").call(kind="recommendation", finding_id=fid)
     assert err.startswith("ERROR:") and "action" in err
     err = tool_by_name("memory_record").call(kind="other")

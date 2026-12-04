@@ -144,3 +144,30 @@ def test_code_read_end_before_start_and_long_lines(repo):
     (repo / "wide.txt").write_text("x" * 2000 + "\n")
     out = code_read("demo", "wide.txt")
     assert len(out) < 520 and out.endswith("…")
+
+
+def test_refresh_expands_env_url_and_never_reports_the_token(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    src.mkdir()
+    git(src, "init", "-q")
+    (src / "a.txt").write_text("one\n")
+    git(src, "add", ".")
+    git(src, "commit", "-q", "-m", "c1")
+    subprocess.run(["git", "clone", "-q", "--bare", str(src), str(tmp_path / "remote.git")],
+                   check=True)
+    monkeypatch.setenv("REPO_DIR_SECRET", str(tmp_path))
+    prof = make_profile("file://${REPO_DIR_SECRET}/remote.git")
+    configure(tmp_path / "repos", prof)
+    first = refresh_repos(prof)
+    assert not first["demo"].startswith("error"), first
+    assert refresh_repos(prof)["demo"] == first["demo"]  # fetch through the expanded URL
+
+    monkeypatch.setenv("REPO_DIR_SECRET", str(tmp_path / "secret-path-xyz"))
+    prof = make_profile("file://${REPO_DIR_SECRET}/missing.git")
+    configure(tmp_path / "repos2", prof)
+    err = refresh_repos(prof)["demo"]
+    assert err.startswith("error") and "secret-path-xyz" not in err
+
+    monkeypatch.delenv("REPO_DIR_SECRET")
+    assert refresh_repos(prof)["demo"] == (
+        "error: repos url: environment variable REPO_DIR_SECRET is not set")

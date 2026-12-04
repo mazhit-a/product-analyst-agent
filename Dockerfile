@@ -13,10 +13,11 @@ RUN useradd --create-home --uid 10001 analyst \
     && chown analyst:analyst /data /repos
 
 WORKDIR /app
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md constraints.txt ./
 COPY analyst ./analyst
 COPY examples ./examples
-RUN pip install --no-cache-dir .
+# constraints.txt pins the tested dependency versions (anthropic 2.17 for the harness).
+RUN pip install --no-cache-dir -c constraints.txt .
 
 USER analyst
 ENV ANALYST_PROFILE_DIR=/profile \

@@ -138,8 +138,21 @@ def cmd_setup_db(args) -> int:
 
 # --- check-profile ---------------------------------------------------------------
 
-def _static_checks(profile: Profile) -> list[str]:
+def _eval_checks(profile: Profile) -> list[str]:
+    """Problems in ``evals/`` (tasks, labels, judge configuration)."""
     from analyst.evals.schema import EvalConfigError, load_eval_config, load_labels, load_tasks
+
+    errors: list[str] = []
+    if (profile.root / "evals").is_dir():
+        for loader in (load_tasks, load_labels, load_eval_config):
+            try:
+                loader(profile)
+            except EvalConfigError as exc:
+                errors.append(str(exc))
+    return errors
+
+
+def _static_checks(profile: Profile, include_evals: bool = True) -> list[str]:
     from analyst.harness.base import HarnessConfigError, load_harness_config
 
     errors: list[str] = []
@@ -207,12 +220,8 @@ def _static_checks(profile: Profile) -> list[str]:
     except ProfileError as exc:
         errors.append(str(exc))
 
-    if (profile.root / "evals").is_dir():
-        for loader in (load_tasks, load_labels, load_eval_config):
-            try:
-                loader(profile)
-            except EvalConfigError as exc:
-                errors.append(str(exc))
+    if include_evals:
+        errors += _eval_checks(profile)
     return errors
 
 
@@ -376,7 +385,10 @@ def build_service(settings: Settings, profile: Profile):
     metrics.configure(profile)
     logs.configure(settings.logs_dir, profile)
     code.configure(settings.repos_dir, profile)
-    github.configure(settings.github_token, profile)
+    if settings.github_token and profile.github.repos:
+        github.configure(settings.github_token, profile)
+    else:
+        log.info("issue filing is off: no GitHub token or no github.repos in the profile")
     monitors.configure(profile)
 
     data = Path(settings.data_dir)
@@ -400,6 +412,18 @@ def build_service(settings: Settings, profile: Profile):
     return app
 
 
+def _warn_privileges(settings: Settings, profile: Profile) -> None:
+    """Startup copy of check-profile's role checks: log warnings, never refuse to start."""
+    try:
+        problems = _privilege_checks(settings.database_url, profile.db.schema)
+    except Exception as exc:
+        log.warning("database role check skipped: %s",
+                    _redact(f"{type(exc).__name__}: {exc}".strip(), settings.database_url))
+        return
+    for problem in problems:
+        log.warning("%s (run `analyst check-profile`; the role must be read-only)", problem)
+
+
 def cmd_run(args) -> int:
     from analyst.chat import ALLOWED_UPDATES
     from analyst.harness.base import HarnessConfigError
@@ -421,11 +445,15 @@ def cmd_run(args) -> int:
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     try:
         profile = load_profile(settings.profile_dir)
-        errors = _static_checks(profile)
+        errors = _static_checks(profile, include_evals=False)
         if errors:
             for e in errors:
                 _err(e)
             return 1
+        # Eval files do not affect the service: warn, do not refuse to start.
+        for problem in _eval_checks(profile):
+            log.warning("evals: %s", problem)
+        _warn_privileges(settings, profile)
         app = build_service(settings, profile)
     except (ProfileError, HarnessConfigError, ValueError) as exc:
         _err(str(exc))
