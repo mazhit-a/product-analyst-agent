@@ -30,10 +30,16 @@ def _utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
+def _fmt_span(a: datetime, b: datetime) -> str:
+    if a.date() != b.date():
+        return f"{a:%Y-%m-%d %H:%M:%S}..{b:%Y-%m-%d %H:%M:%S}"
+    return f"{a:%H:%M:%S}..{b:%H:%M:%S}"
+
+
 def logs_search(container: str, since: datetime, until: datetime,
                 pattern: str | None = None, limit: int = 200,
                 fmt: str = "concise") -> str:
-    if _logs_dir is None or container not in _allowed:
+    if _logs_dir is None or container not in _allowed or "/" in container or ".." in container:
         raise PermissionError(f"container not allowed: {container}")
     since, until = _utc(since), _utc(until)
     try:
@@ -65,11 +71,18 @@ def logs_search(container: str, since: datetime, until: datetime,
         extra = len(entries) - len(lines)
     else:
         counts = Counter(x for _, x in entries)
-        first: dict[str, str] = {}
+        span: dict[str, list[datetime]] = {}
         for t, x in entries:
-            first.setdefault(x, t)
+            ts = _parse_ts(t)
+            if ts is not None:
+                span.setdefault(x, []).append(ts)
         uniq = list(counts)
-        lines = [f"{x} x{counts[x]}" if counts[x] > 1 else x for x in uniq[:limit]]
+        lines = []
+        for x in uniq[:limit]:
+            line = f"{x} x{counts[x]}" if counts[x] > 1 else x
+            if x in span:
+                line += f" ({_fmt_span(min(span[x]), max(span[x]))})"
+            lines.append(line)
         extra = len(uniq) - len(lines)
     if extra > 0:
         lines.append(f"... {extra} more not shown (raise limit or narrow the filter)")

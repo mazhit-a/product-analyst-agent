@@ -44,3 +44,13 @@ def test_logs_search_filters_time_window(tmp_logs):
 
 def test_logs_search_empty(tmp_logs):
     assert logs_search("notes-api", T0, T1, pattern="zzz") == "No matching log lines."
+
+
+def test_logs_search_concise_shows_time_span(tmp_logs):
+    out = logs_search("notes-api", T0, T1, pattern="503")
+    assert "503 x37 (10:00:00..10:00:36)" in out
+
+
+def test_logs_search_rejects_traversal(tmp_logs):
+    with pytest.raises(PermissionError):
+        logs_search("../etc", T0, T1)

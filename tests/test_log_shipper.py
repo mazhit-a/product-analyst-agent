@@ -85,3 +85,53 @@ def test_shipper_is_stdlib_only():
         elif isinstance(node, ast.ImportFrom):
             mods.add(node.module.split(".")[0])
     assert mods - set(sys.stdlib_module_names) == {"scrub_vendored"}
+
+
+def test_shipper_drops_timestamped_json_and_multiline_bodies(tmp_path, fake_docker):
+    fake_docker.outputs["api"] = (
+        '2026-03-10T10:00:00Z {"name":"Ann","note":"hi"}\n'
+        "2026-03-10T10:00:01Z request received {\n"
+        '2026-03-10T10:00:02Z   "name": "Ann",\n'
+        '2026-03-10T10:00:03Z   "tags": [\n'
+        "2026-03-10T10:00:04Z   ]\n"
+        "2026-03-10T10:00:05Z }\n"
+        "2026-03-10T10:00:06Z payload: {\n"
+        '2026-03-10T10:00:07Z "secret": "x"\n'
+        "2026-03-10T10:00:08Z kept line\n"
+    )
+    log_shipper.ship(["api"], tmp_path, docker=fake_docker, now=NOW)
+    text = (tmp_path / "api" / "2026-03-10.log").read_text()
+    assert "Ann" not in text and "secret" not in text and "payload" not in text
+    assert text.splitlines() == ["2026-03-10T10:00:08Z kept line"]
+
+
+def test_shipper_persists_first_cursor_when_second_container_oserror(tmp_path):
+    def docker(name, since):
+        return "2026-03-10T10:00:00Z ok\n"
+
+    real_open = open
+
+    def flaky(path, *a, **k):
+        if "second" in str(path):
+            raise OSError("disk full")
+        return real_open(path, *a, **k)
+
+    import builtins
+
+    orig = builtins.open
+    builtins.open = flaky
+    try:
+        log_shipper.ship(["first", "second"], tmp_path, docker=docker, now=NOW)
+    finally:
+        builtins.open = orig
+    cursors = json.loads((tmp_path / ".cursors.json").read_text())
+    assert cursors == {"first": "2026-03-10T10:00:00Z"}
+
+
+def test_shipper_rejects_bad_names_and_ignores_non_day_files(tmp_path, fake_docker):
+    d = tmp_path / "api"
+    d.mkdir()
+    (d / "notes.log").write_text("keep\n")
+    assert log_shipper.ship(["../x", "a/b"], tmp_path, docker=fake_docker, now=NOW) == {}
+    log_shipper.ship(["api"], tmp_path, docker=fake_docker, now=NOW)
+    assert (d / "notes.log").exists()

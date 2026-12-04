@@ -51,3 +51,10 @@ WantedBy=timers.target
 Enable with `systemctl enable --now analyst-log-shipper.timer`. The container list
 here must be a superset of `[logs] containers` in the profile; `logs_search` only
 reads containers the profile lists.
+
+## Delivery semantics
+
+Delivery is at-least-once. Each container's cursor is saved right after its lines
+are written, so a crash between the write and the cursor save can duplicate a few
+lines on the next run but never loses any. A failing container (docker error or
+OSError) is skipped and reported on stderr; the others still ship.
