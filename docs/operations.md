@@ -13,8 +13,14 @@
 The container needs outbound HTTPS (Telegram, the Anthropic API, GitHub) and a route
 to your database. It publishes no ports and has no Docker socket. Startup runs the
 static profile checks and refuses to start on a broken profile, naming file and field.
-Bot polling is started with the update types it needs, including message reactions,
-so thumbs feedback works without any extra configuration.
+Problems in `evals/` files and database role problems (it can write, or read outside
+the profile schema) are logged as warnings at startup without stopping the service;
+`check-profile` treats them as errors.
+Bot polling is started with the update types it needs, including message reactions.
+Telegram delivers reactions in groups only to bots that are **chat administrators**,
+so make the bot an administrator (no extra rights needed) or thumbs feedback is never
+counted. Updates are handled concurrently, so a long model run does not hold up
+`/status` or other questions.
 
 Bind-mounted `/data` and `/repos` must be writable by the container user (uid 10001);
 Docker creates missing host directories owned by root, which breaks `memory.db`, the
@@ -51,7 +57,8 @@ Read from the process environment (or an `.env` file in the working directory).
 | `ANALYST_EVAL_BUDGET_USD` | unlimited | Spend cap for one eval run |
 
 The host watchdog reads `ANALYST_TELEGRAM_TOKEN`, `ANALYST_CHAT_IDS` and
-`ANALYST_DATA_DIR` (the host path of `/data`) from its own environment.
+`ANALYST_DATA_DIR` (the host path of `/data`) from the env file given with
+`--env-file`, or from its own environment.
 
 ## Budget
 
@@ -92,8 +99,13 @@ Any process that writes `<container>/<YYYY-MM-DD>.log` files can replace it.
 message if the agent's heartbeat file is missing or older than 60 minutes.
 
 ```
-*/15 * * * * . /etc/analyst/watchdog.env && sh /opt/analyst/host/watchdog.sh
+*/15 * * * * sh /opt/analyst/host/watchdog.sh --env-file /etc/analyst/watchdog.env
 ```
+
+The env file holds plain `KEY=value` lines (mode 600); the script sources it itself
+with every variable exported, so no `export` lines are needed. Quote values that
+contain spaces. (Sourcing a plain file with `.` before the script, as in
+`. file && sh watchdog.sh`, does not export the variables and the script exits 2.)
 
 - Keep `schedule.monitor_interval_min` at **60 or less**. The heartbeat is touched after
   every monitor pass, so a longer interval makes the watchdog (and the container
@@ -102,19 +114,36 @@ message if the agent's heartbeat file is missing or older than 60 minutes.
 - Its numeric settings (`WATCHDOG_STALE_MIN`, `WATCHDOG_REPEAT_MIN`) are validated and
   it exits with an error on a bad value. It needs POSIX `sh`, `find` and `curl`.
 - The token is passed to `curl` on standard input, never on a command line.
+- The heartbeat proves the service is alive, not that monitors work: if every monitor
+  fails (for example the database is unreachable) for more than about 60 minutes the
+  agent itself posts one notice, repeated at most every 6 hours, and `/status` and the
+  weekly review list each monitor's consecutive failures and last success.
+
+## Alert delivery
+
+An urgent signal is investigated once. The finished alert text is stored per
+fingerprint before it is posted; if the post fails (Telegram down, a wrong chat id),
+later monitor passes retry only the post, with no new model run, until it succeeds or
+the monitor's cooldown expires.
 
 ## Private repositories
 
 Refresh runs `git clone/fetch` without `GIT_*` environment variables and with the global
 and system git configuration disabled, so credentials and options from the environment
-are not picked up. Use one of:
+are not picked up. In order of preference:
 
-- **SSH deploy key** (read-only) in the container user's default `~/.ssh` (mount a
-  directory with the key, a `config` if needed and `known_hosts` at
-  `/home/analyst/.ssh`, read-only) and an `ssh://` or `git@host:` URL in `repos[].url`.
-- **HTTPS URL carrying a read-only token**, for example
-  `https://<token>@github.com/owner/repo.git`. Keep the profile directory private; the
-  token in a profile file is readable by whoever can read it.
+1. **SSH deploy key** (read-only) in the container user's default `~/.ssh` (mount a
+   directory with the key, a `config` if needed and `known_hosts` at
+   `/home/analyst/.ssh`, read-only) and an `ssh://` or `git@host:` URL in `repos[].url`.
+2. **HTTPS with a read-only token from the environment**: write the URL with a
+   `${VAR}` reference, for example
+   `url = "https://x-access-token:${REPO_TOKEN}@github.com/owner/repo.git"`, and put
+   `REPO_TOKEN` in the env file. The reference is expanded only when git runs; the
+   expanded URL is never logged (git errors show the unexpanded URL) and a missing
+   variable is reported by name. Never write the token itself into `profile.toml`.
+   Git stores the expanded URL in `.git/config` inside the clone under `/repos`;
+   `code_read` refuses paths inside `.git`, but keep `/repos` private. A rotated token
+   is picked up at the next refresh.
 
 Clones are shallow and refreshed every 6 hours; a failed refresh is logged and the
 previous clone stays in use.
@@ -128,7 +157,9 @@ others administer the database.
 ## Updating and rollback
 
 - **Engine:** rebuild the image and `docker compose up -d`. Keep the previous image
-  tag to roll back, and back up `/data` before upgrading.
+  tag to roll back, and back up `/data` before upgrading. The image installs the
+  dependency versions in `constraints.txt` (the SDK harness is verified against
+  `anthropic` 2.17; `pyproject.toml` allows `>=2.17,<3`).
 - **Profile:** edit files, run `analyst check-profile`, restart the container. Version
   it in Git if you like. Roll back by restoring the previous files.
 - **Model or harness:** create a new `harness/<name>.toml`, run `analyst eval gate

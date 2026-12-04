@@ -1,6 +1,10 @@
 #!/bin/sh
 # Host watchdog for the product analyst agent. Run from host cron every 15 minutes:
-#   */15 * * * * . /etc/analyst/watchdog.env && sh /opt/analyst/host/watchdog.sh
+#   */15 * * * * sh /opt/analyst/host/watchdog.sh --env-file /etc/analyst/watchdog.env
+#
+# The env file holds plain KEY=value lines (the same format as the container's env
+# file); the script sources it with every variable exported. A path as the only
+# argument works too. Without an env file the variables come from the environment.
 #
 # If the agent's heartbeat file (written after every monitor pass into the
 # bind-mounted data directory) is older than 60 minutes or missing, and no warning
@@ -18,6 +22,28 @@
 
 set -u
 
+fail() {
+    echo "watchdog: $*" >&2
+    exit 2
+}
+
+env_file=""
+case "${1:-}" in
+    --env-file) [ $# -ge 2 ] || fail "--env-file needs a path"; env_file="$2" ;;
+    --env-file=*) env_file="${1#--env-file=}" ;;
+    -*) fail "unknown option $1 (usage: watchdog.sh [--env-file FILE])" ;;
+    "") ;;
+    *) env_file="$1" ;;
+esac
+if [ -n "$env_file" ]; then
+    [ -f "$env_file" ] && [ -r "$env_file" ] || fail "cannot read the env file $env_file"
+    # "." searches PATH for a bare name: always give it a path.
+    case "$env_file" in */*) ;; *) env_file="./$env_file" ;; esac
+    set -a
+    . "$env_file"
+    set +a
+fi
+
 token="${ANALYST_TELEGRAM_TOKEN:-}"
 chat="${ANALYST_CHAT_IDS:-}"
 chat="${chat%%,*}"
@@ -27,11 +53,6 @@ state="${WATCHDOG_STATE_FILE:-${HOME:-/tmp}/.analyst-watchdog}"
 stale="${WATCHDOG_STALE_MIN:-60}"
 repeat="${WATCHDOG_REPEAT_MIN:-360}"
 beat="$data_dir/heartbeat"
-
-fail() {
-    echo "watchdog: $*" >&2
-    exit 2
-}
 
 if [ -z "$token" ] || [ -z "$chat" ]; then
     fail "ANALYST_TELEGRAM_TOKEN and ANALYST_CHAT_IDS must be set"

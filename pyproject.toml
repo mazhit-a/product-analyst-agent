@@ -9,7 +9,9 @@ description = "Self-hosted AI product analyst for software teams"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "anthropic",
+    # The SDK harness (analyst/harness/sdk.py) is verified against anthropic 2.17;
+    # newer 2.x releases are expected to keep the tool runner API, 3.x is not assumed.
+    "anthropic>=2.17,<3",
     "python-telegram-bot[job-queue]>=21,<22",
     "psycopg[binary]>=3.2",
     "httpx",

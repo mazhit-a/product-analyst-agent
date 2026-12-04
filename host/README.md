@@ -52,6 +52,18 @@ Enable with `systemctl enable --now analyst-log-shipper.timer`. The container li
 here must be a superset of `[logs] containers` in the profile; `logs_search` only
 reads containers the profile lists.
 
+## Watchdog
+
+`watchdog.sh` warns the team chat when the agent's heartbeat is missing or older than
+60 minutes (at most once per 6 hours). Run it from cron with an env file of plain
+`KEY=value` lines; the script sources and exports it itself:
+
+```
+*/15 * * * * sh /opt/analyst/host/watchdog.sh --env-file /etc/analyst/watchdog.env
+```
+
+See [operations](../docs/operations.md#host-watchdog) for the variables.
+
 ## Delivery semantics
 
 Delivery is at-least-once. Each container's cursor is saved right after its lines
