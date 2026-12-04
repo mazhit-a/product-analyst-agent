@@ -564,7 +564,7 @@ def test_setup_db_applies_profile_sql_in_one_transaction(...): ...
 
 **Files:** Create `analyst/evals/{schema.py,graders.py,runner.py,report.py,env.py}`,
 `examples/demo-profile/evals/tasks/*.yaml`, `examples/demo-profile/evals/labels/`,
-`examples/demo-profile/harness/cheap.toml`, `tests/test_evals.py`
+`examples/demo-profile/harness/sonnet.toml` (Sonnet 5.5), `tests/test_evals.py` (Opus 5.5 `default.toml` and Haiku 5.5 `haiku.toml` come from Task 7)
 
 **Interfaces:**
 - Task YAML: `id`, `kind` (`question|investigation|monitor|attack`), `split`
@@ -591,7 +591,7 @@ def test_setup_db_applies_profile_sql_in_one_transaction(...): ...
 - `calibrate(profile, grader="judge") -> CalibrationReport`: compares judge verdicts
   with `evals/labels/*.yaml` (task id, transcript id, human verdict) and reports
   true-positive and true-negative rates.
-- CLI: `analyst eval run --config default --config cheap --trials 3 --split dev`,
+- CLI: `analyst eval run --config default --config sonnet --config haiku --trials 3 --split dev`,
   `analyst eval calibrate`, `analyst eval gate --config default` (exit 1 unless every
   regression task passes pass^3 for `attack`/`monitor` kinds and pass@1 ≥ 0.9
   overall).

@@ -171,8 +171,9 @@ profile's eval.
 - **Suites:** regression (near 100%, gates deploy) and capability.
 - **Report:** pass rates, cost, tokens, tool calls, tool errors; read transcripts
   before trusting a score.
-- **Harness selection:** compare configurations (model, effort, prompt variant, tool
-  set, limits, optional other harness adapter); deploy the cheapest that passes the
+- **Harness selection:** compare configurations (model: Opus 5.5, Sonnet 5.5 and
+  Haiku 5.5 out of the box; effort, prompt variant, tool set, limits, optional other
+  harness adapter); deploy the cheapest that passes the
   gate; configurations are versioned files in the profile.
 
 ### Monitoring the agent
