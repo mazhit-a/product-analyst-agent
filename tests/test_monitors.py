@@ -142,6 +142,8 @@ def test_profile_monitor_with_unknown_metric_fails_validation(make_profile):
         ({"cooldown": "soon"}, "cooldown"),
         ({"fp": "{a.b}"}, "fingerprint"),
         ({"headline": "{a[0]}"}, "headline"),
+        ({"headline": "{0}"}, "headline"),
+        ({"fp": "x:{1}"}, "fingerprint"),
         ({"extra": 'active_hours = "25-30"'}, "active_hours"),
         ({"extra": 'active_hours = "noon"'}, "active_hours"),
         ({"extra": "[params]\nbogus = 1"}, "bogus"),
@@ -345,3 +347,54 @@ def test_stuck_orders_signal(db_url, demo_profile):
     sigs = run_monitors(NOW)
     assert [s.fingerprint for s in sigs] == ["orders_stuck:new"]
     assert "stuck_orders=3" in sigs[0].evidence
+
+
+def test_wraparound_active_hours(make_profile, fake_metric):
+    monitors.configure(make_profile(monitor_toml(extra='active_hours = "21-06"')))
+    assert len(run_monitors(datetime(2026, 12, 4, 23, 0, tzinfo=timezone.utc))) == 1
+    assert len(run_monitors(datetime(2026, 12, 4, 3, 0, tzinfo=timezone.utc))) == 1
+    assert run_monitors(NOW) == []
+
+
+def test_bad_format_spec_skips_row_and_other_monitors_still_run(make_profile, fake_metric, caplog):
+    profile = make_profile(
+        monitor_toml(name="a_bad", headline="{endpoint:d}"),
+        monitor_toml(name="b_good"),
+    )
+    monitors.configure(profile)
+    with caplog.at_level(logging.WARNING, logger="analyst.monitors"):
+        sigs = run_monitors(NOW)
+    assert [s.monitor for s in sigs] == ["b_good"]
+    assert any("bad format" in r.getMessage() for r in caplog.records)
+
+
+def test_db_error_log_does_not_hide_unknown_column_log(monkeypatch, make_profile, caplog):
+    profile = make_profile(monitor_toml(when="ghost > 1"))
+    monitors.configure(profile)
+    state = {"fail": True}
+
+    def run_metric(name, **params):
+        if state["fail"]:
+            raise ValueError("boom")
+        return result(["endpoint", "status", "failures"], [("/a", "500", 3)])
+
+    monkeypatch.setattr(metrics, "run_metric", run_metric)
+    with caplog.at_level(logging.WARNING, logger="analyst.monitors"):
+        run_monitors(NOW)
+        state["fail"] = False
+        run_monitors(NOW + timedelta(minutes=1))
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("failed" in m for m in messages) and any("ghost" in m for m in messages)
+
+
+def test_logged_exception_text_is_scrubbed(monkeypatch, make_profile, caplog):
+    monitors.configure(make_profile(monitor_toml()))
+
+    def run_metric(name, **params):
+        raise ValueError("connect failed password=hunter2hunter2 user@example.com")
+
+    monkeypatch.setattr(metrics, "run_metric", run_metric)
+    with caplog.at_level(logging.WARNING, logger="analyst.monitors"):
+        run_monitors(NOW)
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "hunter2hunter2" not in text

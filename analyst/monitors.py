@@ -10,6 +10,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from analyst import db, metrics
+from analyst.scrub import scrub
 from analyst.profile import Profile, ProfileError
 
 logger = logging.getLogger("analyst.monitors")
@@ -218,7 +219,7 @@ def _check_template(where: str, label: str, template: str) -> None:
     for _, name, spec, conversion in parsed:
         if name is None:
             continue
-        if not re.fullmatch(r"\w+", name) or conversion or (spec and "{" in spec):
+        if not re.fullmatch(r"[A-Za-z_]\w*", name) or conversion or (spec and "{" in spec):
             raise ProfileError(
                 f"{where}: {label}: only plain {{column}} or {{column:spec}} fields are allowed"
             )
@@ -301,14 +302,19 @@ def configure(profile: Profile) -> None:
 
 # --- running -----------------------------------------------------------------
 
-def _log_once(name: str, now: datetime, message: str, *args: Any) -> None:
+def _log_once(name: str, kind: str, now: datetime, message: str, *args: Any) -> None:
     """Log at most once per hour per monitor, judged by the injected clock."""
     logged: dict[str, datetime] = _state.setdefault("logged", {})
-    last = logged.get(name)
+    key = f"{name}\0{kind}"
+    last = logged.get(key)
     if last is not None and timedelta(0) <= now - last < LOG_INTERVAL:
         return
-    logged[name] = now
+    logged[key] = now
     logger.warning(message, *args)
+
+
+class _BadTemplate(Exception):
+    """A format string could not be applied to a row (e.g. a spec that does not fit the value)."""
 
 
 def _is_active(monitor: Monitor, now: datetime, tz: ZoneInfo) -> bool:
@@ -328,6 +334,8 @@ def _format(template: str, row: Row) -> str:
         return template.format_map(row)
     except KeyError as exc:
         raise UnknownColumn(exc.args[0]) from None
+    except (ValueError, IndexError, TypeError) as exc:
+        raise _BadTemplate(str(exc)) from None
 
 
 def run_monitors(now: datetime) -> list[Signal]:
@@ -344,8 +352,8 @@ def run_monitors(now: datetime) -> list[Signal]:
         try:
             rows = db.dict_rows(metrics.run_metric(monitor.metric, **monitor.params))
         except Exception as exc:  # one broken monitor must not stop the others
-            _log_once(monitor.name, now, "monitor %s failed: %s: %s",
-                      monitor.name, type(exc).__name__, exc)
+            _log_once(monitor.name, "error", now, "monitor %s failed: %s: %s",
+                      monitor.name, type(exc).__name__, scrub(str(exc)))
             continue
         for row in rows:
             try:
@@ -360,6 +368,10 @@ def run_monitors(now: datetime) -> list[Signal]:
                     cooldown=monitor.cooldown,
                 ))
             except UnknownColumn as exc:
-                _log_once(monitor.name, now, "monitor %s skipped a row: unknown column %r",
+                _log_once(monitor.name, "column", now,
+                          "monitor %s skipped a row: unknown column %r",
                           monitor.name, exc.args[0])
+            except _BadTemplate as exc:
+                _log_once(monitor.name, "template", now,
+                          "monitor %s skipped a row: bad format: %s", monitor.name, scrub(str(exc)))
     return signals
