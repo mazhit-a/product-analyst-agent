@@ -394,7 +394,7 @@ def test_real_sdk_runner_wire_format(config, demo_profile, budget, recorder):
     assert "thinking" not in body and "thread" not in body
     assert {t["name"] for t in body["tools"]} >= {"db_query", "memory_record"}
     result = requests[1][1]["messages"][-1]["content"][0]
-    assert result["type"] == "tool_result" and result["content"] == "No matching findings."
+    assert result["type"] == "tool_result" and result["content"] == tools.wrap_untrusted("No matching findings.")
     assert recorder.get(r.run_id).iterations == 2
 
 

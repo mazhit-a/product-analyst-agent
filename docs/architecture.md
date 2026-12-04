@@ -34,11 +34,11 @@ outgoing filter ----------> every message and issue                    +-- githu
 | `db_metric` | Named query from `queries/` (preferred) | Same limits; sensitive-group suppression applied by the engine |
 | `logs_search` | Search scrubbed logs by source, window and pattern | Only containers listed in `logs.containers`; line cap |
 | `code_search`, `code_read`, `code_history` | Search and read clones; `git log/show/blame` | Path confinement, subcommand allowlist |
-| `memory_search`, `memory_record` | Findings and recommendations | Own store |
-| `github_issue` | Create an issue or comment | Exists only in a human "track this" run; allowlisted repositories |
+| `memory_search`, `memory_record` | Findings and recommendations | Own store; search results are untrusted (findings hold row values) |
+| `github_issue` | Create an issue or comment | Exists only in a human "track this" run, with a GitHub token and at least one repository in `github.repos` |
 
-Results from logs, events and code are wrapped as untrusted data before the model
-sees them. Which tools a configuration offers is its `tool_set`.
+Results from logs, events, code and stored findings are wrapped as untrusted data
+before the model sees them. Which tools a configuration offers is its `tool_set`.
 
 ## Run kinds
 

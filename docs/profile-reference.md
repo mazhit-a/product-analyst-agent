@@ -31,12 +31,12 @@ files and cannot be set in `profile.toml`.
 | `db.internal_filter` | `"TRUE"` | SQL boolean over your accounts view that keeps real accounts; substituted for `{internal_filter}` in queries |
 | `db.extra_internal_ids` | `[]` | Extra internal account ids (as text), bound as `:extra_internal` |
 | `privacy.sensitive_groups` | `{}` | Table of `column = minimum size`. In a named query, a numeric result column listed in `-- sensitive:` is blanked in rows below the minimum and flagged `suppressed`, so the answer reads "fewer than N". Every such column must have an entry here. Applies to `db_metric` and monitors; `db_query` is protected by the views you expose instead |
-| `privacy.extra_patterns` | `[]` | Regular expressions masked as `[REDACTED]` in every outgoing message and issue |
+| `privacy.extra_patterns` | `[]` | Regular expressions (Python syntax) masked as `[REDACTED]` in every outgoing message and issue; an invalid expression fails the profile load, naming the field and item |
 | `privacy.deny_terms` | `[]` | Accepted and validated, but not applied by the engine today. Use `privacy.extra_patterns` to mask terms |
 | `logs.containers` | `[]` | Container names the agent may search; the log shipper must ship at least these |
 | `repos[].name` | required | Directory name of the clone under `/repos`; the name the code tools use |
-| `repos[].url` | required | Clone URL (see private repositories in [operations](operations.md#private-repositories)) |
-| `github.repos` | `[]` | `owner/repo` values the "track this" issue tool may use; also the only links allowed in output |
+| `repos[].url` | required | Clone URL; `${VAR}` references are expanded from the environment when git runs, so a token stays in the env file (see private repositories in [operations](operations.md#private-repositories)) |
+| `github.repos` | `[]` | `owner/repo` values the "track this" issue tool may use; also the only links allowed in output. With no repositories or no `ANALYST_GITHUB_TOKEN`, issue filing is off and "track this" says so |
 | `github.default_repo` | `""` | Repository used when a "track this" run does not name one |
 | `schedule.monitor_interval_min` | `5` | Minutes between monitor passes (1 or more). Keep it at 60 or less: the heartbeat is written after each pass, and the watchdog and container healthcheck treat a heartbeat older than 60 minutes as silent |
 | `schedule.review_weekday` | `0` | Weekday of the weekly review, `0` = Monday through `6` = Sunday |
