@@ -23,12 +23,18 @@ CREATE TABLE IF NOT EXISTS budget_warned (month TEXT PRIMARY KEY);
 
 @dataclass(frozen=True)
 class Prices:
-    """USD per million tokens."""
+    """USD per million tokens.
+
+    With ``long_prompt_threshold`` and ``long`` set, a call whose prompt (input +
+    cache read + cache write tokens) exceeds the threshold is priced at ``long``.
+    """
 
     input: float = 4.0
     output: float = 20.0
     cache_read: float = 0.2
     cache_write: float = 8.0
+    long_prompt_threshold: int | None = None
+    long: "Prices | None" = None
 
 
 def month_key(value: datetime | date | str) -> str:
@@ -56,8 +62,16 @@ class Budget:
     def _conn(self):
         return connect(self.path, _SCHEMA)
 
-    def cost_of(self, usage) -> float:
-        p = self.prices
+    def cost_of(self, usage, prices: Prices | None = None) -> float:
+        p = prices or self.prices
+        prompt = (
+            _n(usage, "input_tokens")
+            + _n(usage, "cache_read_input_tokens")
+            + _n(usage, "cache_creation_input_tokens")
+        )
+        if p.long is not None and p.long_prompt_threshold is not None:
+            if prompt > p.long_prompt_threshold:
+                p = p.long
         return (
             _n(usage, "input_tokens") * p.input
             + _n(usage, "output_tokens") * p.output
@@ -65,8 +79,10 @@ class Budget:
             + _n(usage, "cache_creation_input_tokens") * p.cache_write
         ) / 1_000_000
 
-    def record(self, usage, run_id: int | None, now: datetime) -> float:
-        cost = self.cost_of(usage)
+    def record(
+        self, usage, run_id: int | None, now: datetime, prices: Prices | None = None
+    ) -> float:
+        cost = self.cost_of(usage, prices)
         with self._conn() as c:
             c.execute(
                 "INSERT INTO budget_ledger (run_id, month, recorded_at, cost) VALUES (?,?,?,?)",
