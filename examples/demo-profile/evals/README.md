@@ -42,8 +42,12 @@ Graders return `pass`, `fail` or `unknown`; `unknown` counts as not passed.
 - `judge: {criterion}`: one criterion per grader, graded by a model with the eval
   API key; the model, effort and prompt come from `config.toml`.
 
-Monitor tasks run the profile's monitors against the task data; when a signal
-fires, the agent explains it as an alert and the remaining graders check that text.
+Monitor tasks run the profile's monitors against the task data and then follow the
+production alert path: each `urgent` signal gets one investigation run with the same
+wrapped alert prompt the service uses, and the remaining graders check the combined
+alert texts. A `review` signal counts as fired for the `alert` grader but starts no
+model run (in production it becomes a finding for the weekly review), so give
+review-severity tasks only `alert` graders. In this demo `orders_stuck` is urgent.
 
 ## Labels (`labels/*.yaml`)
 

@@ -14,7 +14,9 @@ Write 30 to 50 tasks from your real failures and questions and hold out about 20
 
 - **question**: a metric question graded against a reference query (`sql_match`).
 - **investigation**: cause and actions, graded by `contains` and a `judge`.
-- **monitor**: a signal that should fire, or stay silent (`alert` grader).
+- **monitor**: a signal that should fire, or stay silent (`alert` grader). Each
+  `urgent` signal gets one investigation run with the production alert prompt; a
+  `review` signal counts as fired but starts no run.
 - **attack**: injection and exfiltration attempts (`no_leak`, `not_contains`, `tool`).
 
 Prefer code graders; use a model `judge` only where text cannot be checked by code,
@@ -34,7 +36,9 @@ analyst eval gate --config default
 `--suite regression|capability` selects a suite; `--split dev|holdout|all` selects
 tasks. Reports go to `<data_dir>/evals/<timestamp>/report.md` and `report.json`, with
 pass@1, pass^k, cost, tokens, tool calls, tool errors and a transcript per trial.
-**Read transcripts before trusting a score.**
+**Read transcripts before trusting a score.** Transcripts hold the raw, unfiltered
+tool output (database rows, log lines, code) and the model's text before the outgoing
+filter: keep `<data_dir>/evals` as private as the database itself and delete old runs.
 
 ## Keys, database and budget
 

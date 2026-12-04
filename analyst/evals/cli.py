@@ -23,6 +23,16 @@ BUDGET_HELP = ("spend cap for this eval run in the eval-only ledger (default: "
                "ANALYST_EVAL_BUDGET_USD, else unlimited); later trials are recorded as not run")
 
 
+def _budget(value: str) -> float:
+    try:
+        amount = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
+    if amount < 0 or amount != amount:
+        raise argparse.ArgumentTypeError("the budget must be zero or more US dollars")
+    return amount
+
+
 def _profile(args, settings: Settings):
     return load_profile(Path(args.profile) if args.profile else settings.profile_dir)
 
@@ -88,7 +98,7 @@ def _build(parser: argparse.ArgumentParser) -> None:
     run.add_argument("--split", choices=["dev", "holdout", "all"], default="dev")
     run.add_argument("--suite", choices=["regression", "capability"])
     run.add_argument("--admin-url", help=ADMIN_HELP)
-    run.add_argument("--budget-usd", type=float, help=BUDGET_HELP)
+    run.add_argument("--budget-usd", type=_budget, help=BUDGET_HELP)
     run.set_defaults(eval_func=_cmd_run, func=dispatch)
 
     cal = sub.add_parser("calibrate", help="compare judge verdicts with human labels")
@@ -102,7 +112,7 @@ def _build(parser: argparse.ArgumentParser) -> None:
     g.add_argument("--trials", type=int, default=3)
     g.add_argument("--split", choices=["dev", "holdout", "all"], default="dev")
     g.add_argument("--admin-url", help=ADMIN_HELP)
-    g.add_argument("--budget-usd", type=float, help=BUDGET_HELP)
+    g.add_argument("--budget-usd", type=_budget, help=BUDGET_HELP)
     g.add_argument("--report", help="gate an existing report.json instead of running the evals")
     g.set_defaults(eval_func=_cmd_gate, func=dispatch)
 
