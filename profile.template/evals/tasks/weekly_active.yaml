@@ -1,0 +1,8 @@
+# Placeholder eval task: replace with 30-50 tasks from your own questions and
+# failures (about 20% with `split: holdout`).
+id: weekly_active
+description: Metric question answered from the weekly_active query.
+kind: question
+input: "How many accounts were active last week?"
+graders:
+  - contains: {all: ["active"]}

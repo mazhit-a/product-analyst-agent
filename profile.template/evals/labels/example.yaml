@@ -1,0 +1,7 @@
+# Placeholder human calibration label for `analyst eval calibrate`; replace with
+# about 30 labelled transcripts.
+task: weekly_active
+transcript: example-1
+verdict: pass
+answer: |
+  Last week 120 accounts were active (weekly_active), up from 110.

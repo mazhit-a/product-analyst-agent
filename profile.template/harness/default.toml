@@ -1,0 +1,45 @@
+# Harness configuration: model, depth and limits per run kind. Chosen by eval;
+# bump `version` whenever anything here changes.
+version = "opus-1"
+model = "claude-opus-5-5"
+fallbacks = "default"
+prompt_variant = "default"
+tool_set = [
+    "db_query", "db_metric", "logs_search", "code_search", "code_read",
+    "code_history", "memory_search", "memory_record",
+]
+capped_alert_effort = "low"
+
+[effort]
+question = "medium"
+alert = "medium"
+review = "high"
+followup = "low"
+
+[limits.question]
+max_iterations = 8
+max_cost_usd = 1.00
+
+[limits.alert]
+max_iterations = 10
+max_cost_usd = 1.50
+
+[limits.review]
+max_iterations = 16
+max_cost_usd = 3.00
+
+[limits.followup]
+max_iterations = 6
+max_cost_usd = 0.50
+
+# Used for every run while the monthly budget is at its cap (alerts only, in practice).
+[capped_alert_limits]
+max_iterations = 4
+max_cost_usd = 0.40
+
+# USD per million tokens; cache writes at the 1-hour rate.
+[prices]
+input = 4.00
+output = 20.00
+cache_read = 0.20
+cache_write = 8.00
