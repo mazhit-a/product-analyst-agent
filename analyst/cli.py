@@ -437,7 +437,7 @@ def cmd_run(args) -> int:
     missing = [name for name, value in (
         ("ANALYST_TELEGRAM_TOKEN", settings.telegram_token),
         ("ANALYST_CHAT_IDS", settings.chat_ids),
-        ("ANALYST_ALLOWED_USER_IDS", settings.allowed_user_ids),
+        ("ANALYST_ALLOWED_USER_IDS", settings.allowed_user_ids or settings.allow_any_user),
         ("ANALYST_DATABASE_URL", settings.database_url),
         ("ANALYST_ANTHROPIC_API_KEY", settings.anthropic_api_key),
     ) if not value]

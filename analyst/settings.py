@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Annotated
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -23,10 +23,22 @@ class Settings(BaseSettings):
     telegram_token: str = ""
     chat_ids: Annotated[list[int], NoDecode] = []
     allowed_user_ids: Annotated[list[int], NoDecode] = []
+    # Set by ANALYST_ALLOWED_USER_IDS=*: every member of an allowed chat may talk to the agent.
+    allow_any_user: bool = False
     github_token: str = ""
     repos_dir: Path = Path("/repos")
     logs_dir: Path = Path("/logs")
     data_dir: Path = Path("/data")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _any_user(cls, data):
+        if isinstance(data, dict):
+            for key in ("allowed_user_ids", "ANALYST_ALLOWED_USER_IDS"):
+                if isinstance(data.get(key), str) and data[key].strip() == "*":
+                    data = {k: v for k, v in data.items() if k != key}
+                    data["allow_any_user"] = True
+        return data
 
     @field_validator("chat_ids", "allowed_user_ids", mode="before")
     @classmethod

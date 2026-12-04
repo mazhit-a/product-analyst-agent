@@ -85,12 +85,17 @@ class ChatAdapter(Protocol):
 
 
 def is_allowed(update, settings: Settings) -> bool:
-    """True only for a configured chat and an allowlisted user (empty lists deny all)."""
+    """True only for a configured chat and an allowlisted user (empty lists deny all).
+
+    ANALYST_ALLOWED_USER_IDS=* (``allow_any_user``) admits every member of a configured chat;
+    private chats stay closed unless their id is in ANALYST_CHAT_IDS."""
     chat = getattr(update, "effective_chat", None)
     user = getattr(update, "effective_user", None)
     if chat is None or user is None:
         return False
-    return chat.id in settings.chat_ids and user.id in settings.allowed_user_ids
+    if chat.id not in settings.chat_ids:
+        return False
+    return settings.allow_any_user or user.id in settings.allowed_user_ids
 
 
 def _addressed(message, bot) -> bool:

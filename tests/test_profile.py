@@ -70,3 +70,13 @@ def test_repo_url_env_expansion(monkeypatch):
     with pytest.raises(KeyError, match="REPO_TOKEN"):
         expand_env(url)
     assert expand_env("git@github.com:acme/notes.git") == "git@github.com:acme/notes.git"
+
+
+def test_allowed_user_ids_star_allows_any_member(monkeypatch):
+    from analyst.settings import Settings
+    monkeypatch.setenv("ANALYST_ALLOWED_USER_IDS", "*")
+    s = Settings(_env_file=None)
+    assert s.allow_any_user and s.allowed_user_ids == []
+    monkeypatch.setenv("ANALYST_ALLOWED_USER_IDS", "7,8")
+    s = Settings(_env_file=None)
+    assert not s.allow_any_user and s.allowed_user_ids == [7, 8]

@@ -507,3 +507,14 @@ def test_application_registers_review_command(app):
     commands = {c for h in app.handlers[0] if type(h).__name__ == "CommandHandler"
                 for c in h.commands}
     assert {"status", "review"} <= commands
+
+
+def test_any_user_mode_admits_members_of_allowed_chats_only():
+    from types import SimpleNamespace as NS
+    from analyst.chat import is_allowed
+    s = Settings(telegram_token="t", chat_ids=[CHAT], allow_any_user=True)
+    member = NS(effective_chat=NS(id=CHAT), effective_user=NS(id=999))
+    stranger_dm = NS(effective_chat=NS(id=999), effective_user=NS(id=999))
+    assert is_allowed(member, s)
+    assert not is_allowed(stranger_dm, s)
+    assert not is_allowed(member, Settings(telegram_token="t", chat_ids=[CHAT]))

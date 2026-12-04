@@ -47,7 +47,8 @@ Read from the process environment (or an `.env` file in the working directory).
 | `ANALYST_ANTHROPIC_API_KEY` | none (required) | Production model key |
 | `ANALYST_TELEGRAM_TOKEN` | none (required) | Bot token from BotFather |
 | `ANALYST_CHAT_IDS` | none (required) | Team chat id(s), comma separated; the first one receives posts |
-| `ANALYST_ALLOWED_USER_IDS` | none (required) | User ids allowed to talk to the agent, comma separated |
+| `ANALYST_ALLOWED_USER_IDS` | none (required) | User ids allowed to talk to the agent, comma separated, or `*` for every member of the chats in `ANALYST_CHAT_IDS` (anyone added to those chats can then query the data and spend the budget) |
+| `ANALYST_ALLOW_ANY_USER` | `false` | Set automatically by `ANALYST_ALLOWED_USER_IDS=*`; `true` has the same effect |
 | `ANALYST_GITHUB_TOKEN` | empty | Fine-grained token for issues on `github.repos` (issues: read and write only) |
 | `ANALYST_REPOS_DIR` | `/repos` | Repository clones |
 | `ANALYST_LOGS_DIR` | `/logs` | Scrubbed logs written by the host shipper |
