@@ -7,6 +7,7 @@ import secrets
 import shutil
 import sys
 from datetime import UTC, datetime
+from importlib import resources
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -19,13 +20,15 @@ from analyst.profile import Profile, ProfileError, load_profile
 from analyst.scrub import scrub
 from analyst.settings import Settings
 
-TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "profile.template"
+TEMPLATE = "profile_template"  # package data: analyst/profile_template/
 SETUP_SQL = Path("setup") / "database.sql"
 _SYSTEM_SCHEMAS = ("pg_catalog", "information_schema")
 _TX_CONTROL = re.compile(
     r"(?is)^\s*(begin|commit|rollback|start\s+transaction|end|abort|savepoint|release"
     r"|prepare\s+transaction)\b"
 )
+_POWERFUL_ROLES = ("pg_read_server_files", "pg_write_server_files",
+                   "pg_execute_server_program", "pg_read_all_data", "pg_write_all_data")
 _DUMMY = {"int": 1, "float": 1.0, "str": ""}
 
 log = logging.getLogger("analyst")
@@ -57,13 +60,16 @@ def _profile_dir(args, settings: Settings) -> Path:
 
 def cmd_init(args) -> int:
     dest = Path(args.dir)
-    if not TEMPLATE_DIR.is_dir():
-        _err(f"profile template not found at {TEMPLATE_DIR}")
+    template = resources.files("analyst") / TEMPLATE
+    if not template.is_dir():
+        _err("the profile template is missing from the installed package")
         return 1
     if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
         _err(f"{dest} is not empty; choose a new or empty directory")
         return 1
-    shutil.copytree(TEMPLATE_DIR, dest, dirs_exist_ok=True)
+    with resources.as_file(template) as src:
+        shutil.copytree(src, dest, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
     print(f"Created a new profile in {dest}.")
     print("Next: fill in profile.toml, prompt/, metrics.md, queries/, monitors/ and "
           "setup/database.sql, then run `analyst setup-db` once and `analyst check-profile`.")
@@ -149,6 +155,10 @@ def _static_checks(profile: Profile) -> list[str]:
             errors.append(f"profile.toml: field schedule.{name}: expected 0-23")
     if s.monitor_interval_min < 1:
         errors.append("profile.toml: field schedule.monitor_interval_min: expected at least 1")
+    elif s.monitor_interval_min > 60:
+        print("warning: profile.toml: field schedule.monitor_interval_min: above 60 minutes "
+              "the host watchdog (heartbeat older than 60 min) will report the agent as silent",
+              file=sys.stderr)
 
     harness_dir = profile.root / "harness"
     names = sorted(p.stem for p in harness_dir.glob("*.toml"))
@@ -250,6 +260,15 @@ def _privilege_checks(url: str, schema: str) -> list[str]:
         if role and (role[1] or role[2]):
             errors.append(f"database: role {role[0]} is a superuser or bypasses row security; "
                           "connect as the read-only role created by setup/database.sql")
+        powerful = conn.execute(
+            "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s)"
+            " AND pg_has_role(current_user, oid, 'MEMBER') ORDER BY 1",
+            (list(_POWERFUL_ROLES),),
+        ).fetchall()
+        if powerful:
+            errors.append("database: role is a member of "
+                          + ", ".join(r[0] for r in powerful)
+                          + " (server file, program or all-data access); revoke the membership")
         conn.rollback()
 
         # A real write attempt, always rolled back.
@@ -295,7 +314,7 @@ def _privilege_checks(url: str, schema: str) -> list[str]:
             " AND n.nspname NOT IN ('pg_catalog', 'information_schema')"
             " AND n.nspname NOT LIKE 'pg\\_%%' AND n.nspname <> %s"
             " AND has_schema_privilege(n.oid, 'USAGE')"
-            " AND has_table_privilege(c.oid, 'SELECT')"
+            " AND has_any_column_privilege(c.oid, 'SELECT')"
             " ORDER BY 1",
             (schema,),
         ).fetchall()
@@ -396,8 +415,7 @@ def cmd_run(args) -> int:
     if missing:
         _err("missing settings: " + ", ".join(missing))
         return 1
-    logging.basicConfig(level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    _configure_logging(settings)
     # httpx logs every request URL at INFO, and Telegram URLs contain the bot token.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
@@ -413,8 +431,41 @@ def cmd_run(args) -> int:
         _err(str(exc))
         return 1
     log.info("starting: profile %r, harness %r", profile.name, profile.harness.deployed)
-    app.run_polling(allowed_updates=ALLOWED_UPDATES)
+    try:
+        app.run_polling(allowed_updates=ALLOWED_UPDATES)
+    except Exception as exc:
+        # Some library errors quote secrets (PTB's InvalidToken names the bot token);
+        # print a redacted one-liner instead of a traceback.
+        _err(f"service stopped: {type(exc).__name__}: {_hide_secrets(str(exc), settings)}")
+        return 1
     return 0
+
+
+class _RedactingFormatter(logging.Formatter):
+    """Formats records (tracebacks included) and removes secrets from the result."""
+
+    def __init__(self, settings: Settings):
+        super().__init__("%(asctime)s %(levelname)s %(name)s: %(message)s")
+        self.settings = settings
+
+    def format(self, record: logging.LogRecord) -> str:
+        return _hide_secrets(super().format(record), self.settings)
+
+
+def _configure_logging(settings: Settings) -> None:
+    logging.basicConfig(level=logging.INFO)
+    for handler in logging.getLogger().handlers:
+        handler.setFormatter(_RedactingFormatter(settings))
+
+
+def _hide_secrets(text: str, settings: Settings) -> str:
+    values = [settings.telegram_token, settings.anthropic_api_key, settings.github_token,
+              settings.eval_anthropic_api_key or ""]
+    for url in (settings.database_url, settings.eval_admin_database_url):
+        text = _redact(text, url) if url else text
+    for v in sorted((v for v in values if v), key=len, reverse=True):
+        text = text.replace(v, "[REDACTED]")
+    return scrub(text)
 
 
 # --- entry point -------------------------------------------------------------------

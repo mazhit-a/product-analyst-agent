@@ -28,18 +28,40 @@ stale="${WATCHDOG_STALE_MIN:-60}"
 repeat="${WATCHDOG_REPEAT_MIN:-360}"
 beat="$data_dir/heartbeat"
 
-if [ -z "$token" ] || [ -z "$chat" ]; then
-    echo "watchdog: ANALYST_TELEGRAM_TOKEN and ANALYST_CHAT_IDS must be set" >&2
+fail() {
+    echo "watchdog: $*" >&2
     exit 2
+}
+
+if [ -z "$token" ] || [ -z "$chat" ]; then
+    fail "ANALYST_TELEGRAM_TOKEN and ANALYST_CHAT_IDS must be set"
 fi
+case "$chat" in
+    ''|-|*[!0-9-]*|?*-*) fail "ANALYST_CHAT_IDS must start with a numeric chat id" ;;
+esac
+for pair in "WATCHDOG_STALE_MIN=$stale" "WATCHDOG_REPEAT_MIN=$repeat"; do
+    value="${pair#*=}"
+    case "$value" in
+        ''|*[!0-9]*) fail "${pair%%=*} must be a positive whole number of minutes" ;;
+    esac
+    [ "$value" -gt 0 ] || fail "${pair%%=*} must be a positive whole number of minutes"
+done
+
+# older_than FILE MINUTES: true if FILE was modified more than MINUTES ago.
+# A failing find (unreadable directory, bad argument) stops the script loudly
+# instead of being mistaken for a fresh file.
+older_than() {
+    out=$(find "$1" -prune -mmin +"$2" 2>&1) || fail "cannot check the age of $1: $out"
+    [ -n "$out" ]
+}
 
 # Fresh heartbeat: the agent is alive.
-if [ -f "$beat" ] && [ -z "$(find "$beat" -mmin +"$stale" 2>/dev/null)" ]; then
+if [ -f "$beat" ] && ! older_than "$beat" "$stale"; then
     exit 0
 fi
 
 # Warned recently: stay quiet.
-if [ -f "$state" ] && [ -z "$(find "$state" -mmin +"$repeat" 2>/dev/null)" ]; then
+if [ -f "$state" ] && ! older_than "$state" "$repeat"; then
     exit 0
 fi
 

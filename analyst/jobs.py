@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 from zoneinfo import ZoneInfo
 
+import anthropic
+
 from analyst._db import iso, utc
 from analyst.chat import ChatDeps
 from analyst.harness.base import RunRequest, RunResult
@@ -47,11 +49,19 @@ def signal_prompt(signal: Signal) -> str:
     )
 
 
-def format_alert(signal: Signal, result: RunResult | None) -> str:
-    """Alert message; without a result (model unavailable) it carries the evidence only."""
+UNAVAILABLE = "Investigation unavailable: the model could not be reached. Monitor evidence only."
+FAILED = "Investigation failed. Monitor evidence only."
+
+
+def format_alert(signal: Signal, result: RunResult | None, *, failed: bool = False) -> str:
+    """Alert message; without a result it carries the evidence only.
+
+    ``failed`` distinguishes a run that broke for another reason from an
+    unreachable model (Anthropic API error, the default).
+    """
     head = f"[{signal.severity.upper()}] {signal.headline}"
     if result is None or not (result.text or "").strip():
-        body = "Investigation unavailable: the model could not be reached. Monitor evidence only."
+        body = FAILED if failed else UNAVAILABLE
     else:
         body = result.text.strip()
     return f"{head}\n\n{body}\n\nEvidence ({signal.monitor}): {signal.evidence}"
@@ -146,14 +156,15 @@ class Jobs:
         if d.memory.seen_alert(signal.fingerprint, signal.cooldown, now):
             return
         req = RunRequest("alert", signal_prompt(signal), capped=self._capped(now))
+        failed = False
         try:
             result = await self._run(req)
         except Exception as exc:
             # Anthropic API errors and any other run failure: the alert still goes out.
             log.error("alert investigation for %s failed: %s: %s", signal.monitor,
                       type(exc).__name__, scrub(str(exc)))
-            result = None
-        mid = await self.post(format_alert(signal, result))
+            result, failed = None, not isinstance(exc, anthropic.APIError)
+        mid = await self.post(format_alert(signal, result, failed=failed))
         d.memory.record_alert(signal.fingerprint, str(mid), signal.headline, now)
         d.memory.record_bot_message(self._chat_id, mid, mid, result.run_id if result else None)
         if result is not None:
@@ -208,11 +219,8 @@ class Jobs:
             pending = self._pending_followups()
             pending.append({"id": rec.id, "action": rec.action, "metric": rec.metric_name,
                             "baseline": rec.baseline, "result": text})
+            # Stored for the weekly review only; follow-ups are not posted (quiet channel).
             d.memory.set_meta("pending_followups", json.dumps(pending))
-            try:
-                await self._post_tracked(f"Follow-up: {rec.action}\n\n{text}", result.run_id)
-            except Exception:
-                log.exception("follow-up post failed")
         await self._maybe_warn()
 
     # review job
@@ -227,16 +235,22 @@ class Jobs:
         since = datetime.fromisoformat(since_raw) if since_raw else now - timedelta(days=7)
 
         parts = ["Write the weekly review."]
+        # Findings and follow-up results carry database values and model text: data only.
         lines = [f"- [{f.kind}] {f.summary} ({f.evidence})" for f in findings]
-        parts.append("## Findings since the last review\n" + ("\n".join(lines) or "none"))
+        parts.append("## Findings since the last review\n"
+                     + (wrap_untrusted("\n".join(lines)) if lines else "none"))
 
         checked = [f"- {p['action']} (metric {p['metric']}, baseline {p['baseline']}): "
                    f"{p['result']}" for p in self._pending_followups()]
         due = [f"- {r.action} (metric {r.metric_name}, baseline {r.baseline}, due "
                f"{r.check_on.isoformat()}): not yet checked"
                for r in mem.due_recommendations(self._today())]
-        parts.append("## Recommendations due for a check\n"
-                     + ("\n".join(checked + due) or "none"))
+        recs = []
+        if checked:
+            recs.append("Checked by follow-up runs:\n" + wrap_untrusted("\n".join(checked)))
+        if due:
+            recs.append("\n".join(due))
+        parts.append("## Recommendations due for a check\n" + ("\n\n".join(recs) or "none"))
 
         last = mem.get_meta("last_review_text")
         parts.append("## Last review (compare its numbers)\n"
@@ -290,6 +304,10 @@ class Jobs:
                 log.warning("repository %s: %s", name, scrub(str(status)))
 
 
+# A daily job delayed by a restart or a busy worker still runs within the hour.
+_GRACE = {"misfire_grace_time": 3600}
+
+
 def ptb_days(weekday: int) -> tuple[int, ...]:
     """Profile weekday (0 = Monday, like ``date.weekday()``) to PTB's (0 = Sunday)."""
     if not 0 <= weekday <= 6:
@@ -309,6 +327,7 @@ def register_jobs(job_queue, jobs: Jobs, profile) -> None:
     job_queue.run_repeating(jobs.monitor, interval=timedelta(minutes=s.monitor_interval_min),
                             first=10, name="monitor")
     job_queue.run_daily(jobs.review, time=time(s.review_hour, tzinfo=tz),
-                        days=ptb_days(s.review_weekday), name="review")
-    job_queue.run_daily(jobs.followup, time=time(s.followup_hour, tzinfo=tz), name="followup")
+                        days=ptb_days(s.review_weekday), name="review", job_kwargs=_GRACE)
+    job_queue.run_daily(jobs.followup, time=time(s.followup_hour, tzinfo=tz), name="followup",
+                        job_kwargs=_GRACE)
     job_queue.run_repeating(jobs.refresh, interval=REFRESH_INTERVAL, first=0, name="refresh")

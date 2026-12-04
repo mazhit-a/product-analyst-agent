@@ -1,3 +1,4 @@
+import logging
 import os
 import shutil
 import stat
@@ -170,9 +171,18 @@ async def test_alert_falls_back_to_evidence_on_api_error(deps, poster, memory):
     await job.monitor()
     assert len(poster.posts) == 1
     text = poster.posts[0]
-    assert "investigation unavailable" in text.lower()
+    assert "investigation unavailable" in text.lower() and "could not be reached" in text
     assert "endpoint=/export, failures=12" in text
     assert memory.alert_by_message("501") is not None
+
+
+async def test_alert_says_failed_on_non_api_error(deps, poster, memory):
+    deps.harness = FakeHarness(error=RuntimeError("tool registry broke"))
+    job, _ = make_jobs(deps, poster, [urgent()])
+    await job.monitor()
+    text = poster.posts[0]
+    assert "Investigation failed" in text and "could not be reached" not in text
+    assert "failures=12" in text and "tool registry broke" not in text
 
 
 def test_format_alert_without_result_has_evidence():
@@ -263,7 +273,7 @@ async def test_review_includes_due_recommendation_status(deps, poster, harness, 
     assert "Fix the export flow" in follow.content and "4 stuck" in follow.content
     assert "stuck_orders" in follow.content
     assert memory.due_recommendations(date(2026, 3, 30))[0].id != rid  # closed
-    assert memory.bot_message(str(CHAT), "501") is not None
+    assert poster.posts == []  # follow-ups are stored for the review, never posted
 
     harness.text = "Weekly review text"
     clock.now += timedelta(days=1)
@@ -274,6 +284,13 @@ async def test_review_includes_due_recommendation_status(deps, poster, harness, 
     assert "Improved: 1 stuck order, down from 4." in review.content
     assert "Export friction on 2.4" in review.content
     assert "Alerts" in review.content and "Budget" in review.content
+    # findings and follow-up results are database/model text: wrapped as untrusted
+    findings_block = review.content.split("## Findings since the last review")[1]
+    assert findings_block.lstrip().startswith('<tool_output trust="untrusted">')
+    recs_block = review.content.split("## Recommendations due for a check")[1]
+    opened = recs_block.index('<tool_output trust="untrusted">')
+    assert opened < recs_block.index("Improved: 1 stuck order") < recs_block.index("</tool_output>")
+    assert "Interview three owners" not in review.content  # not yet due
     assert poster.posts[-1] == "Weekly review text"
     assert memory.bot_message(str(CHAT), str(500 + len(poster.posts))) is not None
     assert memory.get_meta("last_review_text") == "Weekly review text"
@@ -315,7 +332,7 @@ class FakeJobQueue:
         self.calls.append(("repeating", name, interval, first))
 
     def run_daily(self, callback, time, days=(0, 1, 2, 3, 4, 5, 6), name=None, **kw):
-        self.calls.append(("daily", name, time, days))
+        self.calls.append(("daily", name, time, days, kw))
 
 
 def test_register_jobs_follows_profile_schedule(deps, poster, demo_profile):
@@ -329,6 +346,8 @@ def test_register_jobs_follows_profile_schedule(deps, poster, demo_profile):
     assert review[2].hour == 9 and str(review[2].tzinfo) == "UTC"
     assert review[3] == (1,)  # profile Monday (0) is PTB day 1 (0 = Sunday)
     assert by_name["followup"][2].hour == 10 and by_name["followup"][3] == (0, 1, 2, 3, 4, 5, 6)
+    for name in ("review", "followup"):
+        assert by_name[name][4]["job_kwargs"] == {"misfire_grace_time": 3600}
 
 
 # --- CLI: init and check-profile (no database) ------------------------------------
@@ -371,6 +390,14 @@ def test_check_profile_reports_bad_monitor_and_harness(tmp_profile, capsys):
     assert "monitors/orders_stuck.toml" in err and "harness/sonnet.toml" in err
 
 
+def test_check_profile_warns_when_monitor_interval_exceeds_watchdog(tmp_profile, capsys):
+    toml = tmp_profile / "profile.toml"
+    toml.write_text(toml.read_text().replace("monitor_interval_min = 5",
+                                             "monitor_interval_min = 90"))
+    assert cli.main(["check-profile", "--profile", str(tmp_profile), "--no-db"]) == 0
+    assert "watchdog" in capsys.readouterr().err
+
+
 def test_check_profile_reports_broken_profile_toml(tmp_profile, capsys):
     (tmp_profile / "profile.toml").write_text('name = "x"\n', encoding="utf-8")
     assert cli.main(["check-profile", "--profile", str(tmp_profile), "--no-db"]) == 1
@@ -386,7 +413,8 @@ def test_init_copies_template_that_passes_check(tmp_path, capsys):
 
 
 def test_template_mirrors_demo_profile_layout():
-    template = ROOT / "profile.template"
+    template = ROOT / "analyst" / "profile_template"
+    assert not (ROOT / "profile.template").exists()  # one copy, shipped as package data
     for rel in ("profile.toml", "metrics.md", "prompt/product.md", "prompt/known_gaps.md",
                 "harness/default.toml", "evals/config.toml", "setup/database.sql"):
         assert (template / rel).is_file(), rel
@@ -476,6 +504,53 @@ def test_run_wires_service_and_polls_with_allowed_updates(monkeypatch, tmp_path)
     assert {"monitor", "review", "followup", "refresh"} <= names
 
 
+BOT_TOKEN = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw1"
+
+
+def test_run_never_prints_bot_token_when_telegram_rejects_it(monkeypatch, tmp_path, capsys):
+    from telegram.error import InvalidToken
+    from telegram.ext import Application
+
+    def reject(self, **kw):
+        logging.getLogger("telegram.ext").error("polling failed for %s", BOT_TOKEN)
+        raise InvalidToken(f"The token `{BOT_TOKEN}` was rejected by the server.")
+
+    monkeypatch.setattr(Application, "run_polling", reject)
+    monkeypatch.setattr(cli, "_anthropic_client", lambda key: SimpleNamespace())
+    monkeypatch.setattr(cli, "_configure_logging", _capture_logging(monkeypatch))
+    for k, v in {
+        "ANALYST_PROFILE_DIR": str(DEMO), "ANALYST_DATABASE_URL": "postgresql://ro:dbpw123@h/db",
+        "ANALYST_ANTHROPIC_API_KEY": "sk-ant-key", "ANALYST_TELEGRAM_TOKEN": BOT_TOKEN,
+        "ANALYST_CHAT_IDS": str(CHAT), "ANALYST_ALLOWED_USER_IDS": "7",
+        "ANALYST_DATA_DIR": str(tmp_path / "data"), "ANALYST_REPOS_DIR": str(tmp_path / "r"),
+        "ANALYST_LOGS_DIR": str(tmp_path / "l"),
+    }.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["run"]) == 1
+    out = capsys.readouterr()
+    text = out.out + out.err + _LOG.getvalue()
+    assert "InvalidToken" in out.err and "polling failed" in _LOG.getvalue()
+    assert BOT_TOKEN not in text and BOT_TOKEN.split(":")[1] not in text
+
+
+_LOG = __import__("io").StringIO()
+
+
+def _capture_logging(monkeypatch):
+    real = cli._configure_logging
+
+    def configure(settings):
+        _LOG.seek(0)
+        _LOG.truncate()
+        root = logging.getLogger()
+        handler = logging.StreamHandler(_LOG)
+        monkeypatch.setattr(root, "handlers", [handler])
+        real(settings)
+
+    return configure
+
+
 def test_run_refuses_missing_secrets(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("ANALYST_PROFILE_DIR", str(DEMO))
     for k in ("ANALYST_TELEGRAM_TOKEN", "ANALYST_DATABASE_URL", "ANALYST_ANTHROPIC_API_KEY",
@@ -538,6 +613,28 @@ def test_check_profile_fails_when_role_can_read_outside_schema(
     assert check_with_db(monkeypatch, tmp_profile, ro_role) == 1
     err = capsys.readouterr().err
     assert "t10_other.salt" in err
+
+
+@pytest.mark.needs_db
+def test_check_profile_fails_on_column_grant_outside_schema(
+        monkeypatch, tmp_profile, ro_role, db_url, capsys):
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        conn.execute(f"GRANT USAGE ON SCHEMA t10_other TO {RO_ROLE}")
+        conn.execute(f"GRANT SELECT (v) ON t10_other.salt TO {RO_ROLE}")
+    assert check_with_db(monkeypatch, tmp_profile, ro_role) == 1
+    assert "t10_other.salt" in capsys.readouterr().err
+
+
+@pytest.mark.needs_db
+def test_check_profile_fails_for_server_file_roles(monkeypatch, tmp_profile, ro_role, db_url, capsys):
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        conn.execute(f"GRANT pg_read_server_files TO {RO_ROLE}")
+    try:
+        assert check_with_db(monkeypatch, tmp_profile, ro_role) == 1
+        assert "pg_read_server_files" in capsys.readouterr().err
+    finally:
+        with psycopg.connect(db_url, autocommit=True) as conn:
+            conn.execute(f"REVOKE pg_read_server_files FROM {RO_ROLE}")
 
 
 @pytest.mark.needs_db
@@ -674,6 +771,19 @@ def test_watchdog_warns_once_per_six_hours(watchdog_env):
 def test_watchdog_warns_when_heartbeat_missing(watchdog_env):
     run_watchdog(watchdog_env)
     assert len(curl_calls(watchdog_env)) == 1
+
+
+@pytest.mark.parametrize("var,value", [
+    ("WATCHDOG_STALE_MIN", "sixty"), ("WATCHDOG_STALE_MIN", "-5"), ("WATCHDOG_REPEAT_MIN", "0"),
+    ("WATCHDOG_REPEAT_MIN", "6h"), ("ANALYST_CHAT_IDS", "chat"),
+])
+def test_watchdog_fails_loudly_on_bad_config(watchdog_env, var, value):
+    beat = watchdog_env.data / "heartbeat"
+    beat.touch()  # fresh: bad config must not be mistaken for "all is well"
+    watchdog_env.env[var] = value
+    proc = run_watchdog(watchdog_env)
+    assert proc.returncode != 0 and var in proc.stderr
+    assert curl_calls(watchdog_env) == []
 
 
 def test_watchdog_requires_token(watchdog_env):
