@@ -400,4 +400,5 @@ def register_jobs(job_queue, jobs: Jobs, profile) -> None:
                         days=ptb_days(s.review_weekday), name="review", job_kwargs=_GRACE)
     job_queue.run_daily(jobs.followup, time=time(s.followup_hour, s.followup_minute, tzinfo=tz), name="followup",
                         job_kwargs=_GRACE)
-    job_queue.run_repeating(jobs.refresh, interval=REFRESH_INTERVAL, first=0, name="refresh")
+    # first=0 never fires (APScheduler; see PTB run_repeating docs): start after 5 s.
+    job_queue.run_repeating(jobs.refresh, interval=REFRESH_INTERVAL, first=5, name="refresh")

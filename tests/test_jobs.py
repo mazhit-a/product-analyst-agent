@@ -342,6 +342,8 @@ def test_register_jobs_follows_profile_schedule(deps, poster, demo_profile):
     by_name = {c[1]: c for c in q.calls}
     assert by_name["monitor"][2] == timedelta(minutes=5)
     assert by_name["refresh"][2] == timedelta(hours=6)
+    # a first run of 0 never fires in APScheduler; both start shortly after launch
+    assert by_name["refresh"][3] > 0 and by_name["monitor"][3] > 0
     review = by_name["review"]
     assert review[2].hour == 9 and str(review[2].tzinfo) == "UTC"
     assert review[3] == (1,)  # profile Monday (0) is PTB day 1 (0 = Sunday)
