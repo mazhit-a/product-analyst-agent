@@ -173,7 +173,10 @@ async def test_disallowed_chat_or_user_ignored(adapter, fake_harness, caplog):
         await adapter.on_status(msg("/status", user=8), c)
         await adapter.on_reaction(reaction(1, ["\U0001F44D"], user=8), c)
     assert c.bot.sent == [] and fake_harness.requests == []
-    assert len([r for r in caplog.records if r.levelname == "DEBUG"]) == 4
+    # the two mentions are logged at INFO with ids (never the text); the rest at DEBUG
+    assert [r.levelname for r in caplog.records].count("INFO") == 2
+    assert [r.levelname for r in caplog.records].count("DEBUG") == 2
+    assert "hi" not in caplog.text
 
 
 async def test_unaddressed_message_ignored(adapter, fake_harness):
