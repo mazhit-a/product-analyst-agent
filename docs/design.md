@@ -1,7 +1,8 @@
 # Product analyst agent: design
 
-**Status:** approved design, not implemented. Build sequence:
-[build plan](plans/build-plan.md).
+**Status:** implemented. This is the original design; current operation is in
+[architecture](architecture.md), [operations](operations.md) and
+[getting started](getting-started.md). Build sequence: [build plan](plans/build-plan.md).
 
 A self-hosted, project-agnostic agent that behaves like a product-minded teammate
 for a software company. Any company can clone this repository, write a **profile**
@@ -131,7 +132,7 @@ al., "Design Patterns for Securing LLM Agents against Prompt Injections" (arXiv
    report, deploy gate, judge calibration.
 8. **Observability:** run records (OpenTelemetry GenAI names), `/status`,
    heartbeat + host watchdog, feedback reactions.
-9. **CLI:** `analyst init` (new profile from `profile.template/`), `analyst run`,
+9. **CLI:** `analyst init` (new profile from `analyst/profile_template/`), `analyst run`,
    `analyst check-profile`, `analyst eval`.
 
 ### Tools

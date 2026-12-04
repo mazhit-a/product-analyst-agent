@@ -528,7 +528,7 @@ async def test_warning_posted_once(fake_harness, budget_over_ratio): ...
 - `followup_job` (daily): each due recommendation → `run_metric(metric_name,
   **metric_params)` → `RunRequest("followup", ...)`; result stored for the review.
 - `refresh_job` every 6 h: `refresh_repos(profile)`.
-- `cli.py`: `analyst init <dir>` (copies `profile.template/` into `<dir>` for a new
+- `cli.py`: `analyst init <dir>` (copies `analyst/profile_template/` into `<dir>` for a new
   company), `analyst setup-db --admin-url URL` (applies `setup/database.sql` from the
   profile in one transaction; the admin URL is never stored), `analyst run` (start
   service), `analyst check-profile` (load profile,
@@ -622,7 +622,7 @@ def test_eval_uses_eval_api_key_and_not_production_ledger(monkeypatch, budget): 
 `docs/evals.md`, `docs/operations.md` (deploy, env vars, shipper and watchdog,
 budget, rollback), `docs/getting-started.md` (clone, create a read-only database
 role and schema, `analyst init`, write the profile, env file, `docker compose up`,
-`check-profile`, first eval), `profile.template/` (every file with commented
+`check-profile`, first eval), `analyst/profile_template/` (every file with commented
 placeholders), `deploy/compose.example.yaml`; Modify `README.md`.
 
 - [ ] **Step 1: Build** `docker build -t product-analyst-agent .`; `docker run --rm
