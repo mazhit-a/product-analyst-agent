@@ -34,6 +34,9 @@ def _cmd_run(args) -> int:
               f"pass@1 {t['pass_at_1']:.2f}, pass^{report.trials} {t['pass_power_k']:.2f}, "
               f"cost ${t['cost']:.4f}, tokens {t['input_tokens']}/{t['output_tokens']}, "
               f"tool calls {t['tool_calls']}, tool errors {t['tool_errors']}")
+    print(f"Judge cost: ${report.judge_cost_usd:.4f}")
+    for error in report.errors:
+        print(f"warning: {error}")
     print(f"Report: {Path(report.out_dir) / 'report.md'}")
     return 0
 

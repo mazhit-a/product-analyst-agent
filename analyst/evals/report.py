@@ -41,6 +41,7 @@ class TrialResult:
     transcript: str | None = None
     stop_reason: str | None = None
     error: str | None = None
+    judge_cost_usd: float = 0.0
 
 
 @dataclass
@@ -88,6 +89,10 @@ class TaskSummary:
         return self._sum("tool_errors")
 
     @property
+    def judge_cost_usd(self) -> float:
+        return self._sum("judge_cost_usd")
+
+    @property
     def unknown_grades(self) -> int:
         return sum(1 for t in self.trials for g in t.grades if g.verdict == "unknown")
 
@@ -101,6 +106,7 @@ class TaskSummary:
                  cost=self.cost, input_tokens=self.input_tokens,
                  output_tokens=self.output_tokens, tool_calls=self.tool_calls,
                  tool_errors=self.tool_errors, unknown_grades=self.unknown_grades,
+                 judge_cost_usd=self.judge_cost_usd,
                  transcripts=self.transcripts)
         return d
 
@@ -127,6 +133,7 @@ def config_totals(tasks: list[TaskSummary], config: str) -> dict:
         "tool_calls": sum(t.tool_calls for t in rows),
         "tool_errors": sum(t.tool_errors for t in rows),
         "unknown_grades": sum(t.unknown_grades for t in rows),
+        "judge_cost_usd": sum(t.judge_cost_usd for t in rows),
     }
 
 
@@ -142,10 +149,15 @@ class EvalReport:
     split: str
     suite: str | None
     tasks: list[TaskSummary] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
 
     @property
     def totals(self) -> dict[str, dict]:
         return {c: config_totals(self.tasks, c) for c in self.configs}
+
+    @property
+    def judge_cost_usd(self) -> float:
+        return sum(t.judge_cost_usd for t in self.tasks)
 
     def to_dict(self) -> dict:
         return {
@@ -153,7 +165,8 @@ class EvalReport:
             "ledger_path": self.ledger_path, "configs": self.configs,
             "config_versions": self.config_versions, "models": self.models,
             "trials": self.trials, "split": self.split, "suite": self.suite,
-            "totals": self.totals, "tasks": [t.to_dict() for t in self.tasks],
+            "totals": self.totals, "judge_cost_usd": self.judge_cost_usd,
+            "errors": self.errors, "tasks": [t.to_dict() for t in self.tasks],
         }
 
     def to_markdown(self) -> str:
@@ -163,6 +176,7 @@ class EvalReport:
             "",
             f"Split: {self.split}; suite: {self.suite or 'all'}; trials per task: {k}.",
             "Read transcripts before trusting a score; `unknown` grades count as not passed.",
+            f"Judge cost (not included in configuration cost): ${self.judge_cost_usd:.4f}.",
             "",
             "## Configurations",
             "",
@@ -190,6 +204,8 @@ class EvalReport:
                 f"| {'yes' if t.pass_power_k else 'no'} | {t.cost:.4f} "
                 f"| {t.input_tokens}/{t.output_tokens} | {t.tool_calls} | {t.tool_errors} | {links} |"
             )
+        if self.errors:
+            lines += ["", "## Run errors", ""] + [f"- {e}" for e in self.errors]
         failures = [(t, tr) for t in self.tasks for tr in t.trials if not tr.passed]
         if failures:
             lines += ["", "## Failed trials", ""]

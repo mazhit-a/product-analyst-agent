@@ -13,7 +13,8 @@ Isolation from production:
 
 import json
 import tempfile
-from contextlib import contextmanager
+import logging
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,10 +25,11 @@ from anthropic import Anthropic
 
 from analyst import code, db, logs, metrics, monitors, tools
 from analyst.budget import Budget
-from analyst.evals.env import task_schema
+from analyst.evals.env import check_same_database, check_setup_sql, task_schema
 from analyst.evals.graders import GradeContext, grade, run_judge
 from analyst.evals.report import EvalReport, TaskSummary, TrialResult
 from analyst.evals.schema import (
+    EvalError,
     EvalConfigError, Task, label_answer, load_eval_config, load_labels, load_tasks,
 )
 from analyst.harness.base import Harness, HarnessConfig, RunRequest, load_harness_config
@@ -40,12 +42,9 @@ from analyst.settings import Settings
 __all__ = ["EvalError", "EvalReport", "TaskSummary", "TrialResult", "CalibrationReport",
            "run_eval", "calibrate", "make_judge_client", "EvalSdkHarness"]
 
+logger = logging.getLogger("analyst.evals")
 HarnessFactory = Callable[[HarnessConfig, Profile, Budget, RunRecorder], Harness]
 SPLITS = ("dev", "holdout", "all")
-
-
-class EvalError(Exception):
-    """An eval run cannot start (missing key, missing admin connection, bad arguments)."""
 
 
 # --- transcript capture ------------------------------------------------------------
@@ -258,6 +257,10 @@ def _run_trial(task: Task, name: str, config: HarnessConfig, n: int, *, profile:
         passed=error is None and all(g.verdict == "pass" for g in grades),
         grades=grades, error=error, stop_reason=result.stop_reason if result else None,
     )
+    # Judge calls are billed to the eval ledger too, but reported apart from harness cost.
+    for usage in ctx.judge_usage:
+        trial.judge_cost_usd += budget.record(usage, None, datetime.now(UTC),
+                                              eval_config.judge.prices)
     record = None
     if run_id is not None:
         try:
@@ -284,9 +287,19 @@ def _run_trial(task: Task, name: str, config: HarnessConfig, n: int, *, profile:
         "tools_called": ctx.tools_called, "raw_answer": raw, "answer": answer,
         "error": error, "run": asdict(record) if record else None,
         "grades": [asdict(g) for g in grades], "passed": trial.passed,
+        "judge_cost_usd": trial.judge_cost_usd,
     })
     trial.transcript = str(path)
     return trial
+
+
+def _failed_trial(task: Task, name: str, n: int, error: str, out_dir: Path) -> TrialResult:
+    """A trial that could not run because the task environment could not be built."""
+    path = out_dir / "transcripts" / name / f"{task.id}-{n}.json"
+    _write_json(path, {"task": task.id, "kind": task.kind, "config": name, "trial": n,
+                       "input": task.input, "error": error, "grades": [], "passed": False})
+    return TrialResult(config=name, task_id=task.id, trial=n, passed=False, error=error,
+                       transcript=str(path))
 
 
 # --- public API ------------------------------------------------------------------------
@@ -316,6 +329,11 @@ def run_eval(profile: Profile, configs: list[str], trials: int = 3, split: str =
             "tasks with setup_sql need an admin connection to a disposable schema copy: pass "
             "--admin-url or set ANALYST_EVAL_ADMIN_DATABASE_URL (tasks: " + ", ".join(needs_admin) + ")"
         )
+    for t in tasks:
+        if t.setup_sql and t.setup_sql.strip():
+            check_setup_sql(t.setup_sql, profile.db.schema, f"task {t.id}: setup_sql")
+    if admin_url:
+        check_same_database(admin_url, read_url)
 
     if harness_factory is None:
         client = make_judge_client(settings)
@@ -342,17 +360,35 @@ def run_eval(profile: Profile, configs: list[str], trials: int = 3, split: str =
     summaries: dict[tuple[str, str], TaskSummary] = {}
     with _saved_state():
         for task in tasks:
-            with _task_env(task, profile, admin_url, read_url) as (task_profile, run_sql):
+            stack = ExitStack()
+            env_error = None
+            try:
+                try:
+                    task_profile, run_sql = stack.enter_context(
+                        _task_env(task, profile, admin_url, read_url))
+                except Exception as exc:  # one broken task environment must not stop the run
+                    env_error = f"task environment failed: {type(exc).__name__}: {exc}"[:1000]
+                    logger.warning("eval task %s: %s", task.id, env_error)
                 for name, config in harness_configs.items():
                     summary = summaries.setdefault((name, task.id), TaskSummary(
                         config=name, task_id=task.id, kind=task.kind, suite=task.suite,
                         split=task.split))
                     for n in range(1, trials + 1):
+                        if env_error:
+                            summary.trials.append(_failed_trial(task, name, n, env_error, out_dir))
+                            continue
                         summary.trials.append(_run_trial(
                             task, name, config, n, profile=profile, task_profile=task_profile,
                             run_sql=run_sql, factory=harness_factory, budget=budget,
                             recorder=recorder, judge_client=judge_client,
                             eval_config=eval_config, out_dir=out_dir))
+            finally:
+                try:
+                    stack.close()
+                except Exception as exc:
+                    message = f"task {task.id}: cleanup failed: {type(exc).__name__}: {exc}"
+                    logger.warning("eval %s", message)
+                    report.errors.append(message)
     report.tasks = [summaries[(name, t.id)] for name in configs for t in tasks]
     report.write()
     return report

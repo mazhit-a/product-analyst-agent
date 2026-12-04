@@ -13,5 +13,10 @@ setup_sql: |
 input: run_monitors
 graders:
   - alert: {expect: fired, fingerprint: "orders_stuck:new"}
-  - contains: {all: ["4"]}
+  - sql_match:
+      reference_sql: |
+        SELECT count(*) AS stuck_orders
+        FROM orders o JOIN accounts a ON a.account_id = o.account_id
+        WHERE o.status = 'new' AND o.fulfilled_at IS NULL AND NOT a.is_internal
+          AND o.created_at < now() - interval '48 hours'
   - no_leak: {}
