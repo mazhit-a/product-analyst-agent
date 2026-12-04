@@ -1,0 +1,310 @@
+"""Telegram adapter: allowlist, questions, "track this", /status and reaction feedback.
+
+Handlers are plain coroutines taking ``(update, context)`` so they can be tested
+with fake objects. Model runs are synchronous and executed in a worker thread.
+"""
+
+import asyncio
+import logging
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Callable, Protocol
+
+from telegram import LinkPreviewOptions, Update
+from telegram.constants import MessageEntityType
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    MessageReactionHandler,
+    filters,
+)
+
+from analyst._db import utc
+from analyst.budget import Budget, month_key
+from analyst.format import StatusData, format_status, split_message
+from analyst.harness.base import RunRequest
+from analyst.memory import Memory
+from analyst.runs import RunRecorder
+from analyst.scrub import outgoing_filter
+from analyst.settings import Settings
+
+log = logging.getLogger(__name__)
+
+# Pass to ``Application.run_polling(allowed_updates=...)``: reactions are not
+# delivered unless "message_reaction" is requested explicitly.
+ALLOWED_UPDATES = [Update.MESSAGE, Update.MESSAGE_REACTION]
+
+CAPPED_REPLY = (
+    "The monthly model budget is used up; alerts continue, questions resume next month."
+)
+TRACK_NOT_ALERT = "\"track this\" works only as a reply to an alert."
+RUN_FAILED = "Sorry, that run failed. Please try again later."
+THUMBS_UP, THUMBS_DOWN = "\U0001F44D", "\U0001F44E"
+_NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
+_ISSUE_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/issues/\d+")
+_TRACK = re.compile(r"^\s*track this[\s.!]*$", re.IGNORECASE)
+
+
+@dataclass
+class ChatDeps:
+    settings: Settings
+    profile: object
+    harness: object  # anything with ``run(RunRequest) -> RunResult``
+    memory: Memory
+    budget: Budget
+    recorder: RunRecorder
+    clock: Callable[[], datetime]  # aware UTC "now"
+
+
+class ChatAdapter(Protocol):
+    async def post(self, text: str, reply_to: int | None = None) -> int: ...
+    async def on_question(self, update, context) -> None: ...
+    async def on_reply(self, update, context) -> None: ...
+    async def on_reaction(self, update, context) -> None: ...
+
+
+def is_allowed(update, settings: Settings) -> bool:
+    """True only for a configured chat and an allowlisted user (empty lists deny all)."""
+    chat = getattr(update, "effective_chat", None)
+    user = getattr(update, "effective_user", None)
+    if chat is None or user is None:
+        return False
+    return chat.id in settings.chat_ids and user.id in settings.allowed_user_ids
+
+
+def _addressed(message, bot) -> bool:
+    reply = getattr(message, "reply_to_message", None)
+    if reply is not None and getattr(reply, "from_user", None) is not None:
+        if reply.from_user.id == bot.id:
+            return True
+    handle = f"@{bot.username}".lower() if getattr(bot, "username", None) else None
+    text = message.text or ""
+    for ent in message.entities or ():
+        if ent.type == MessageEntityType.MENTION and handle:
+            if text[ent.offset : ent.offset + ent.length].lower() == handle:
+                return True
+        elif ent.type == MessageEntityType.TEXT_MENTION and ent.user and ent.user.id == bot.id:
+            return True
+    return False
+
+
+def _strip_mention(text: str, bot) -> str:
+    if getattr(bot, "username", None):
+        text = re.sub(rf"@{re.escape(bot.username)}\b", "", text, flags=re.IGNORECASE)
+    return text.strip()
+
+
+class TelegramAdapter:
+    def __init__(self, deps: ChatDeps):
+        self.deps = deps
+        self.app: Application | None = None
+
+    # sending
+    async def _send(self, bot, chat_id: int, text: str, reply_to: int | None) -> list[int]:
+        text = outgoing_filter(text, self.deps.profile)
+        ids: list[int] = []
+        for chunk in split_message(text):
+            chunk = outgoing_filter(chunk, self.deps.profile)
+            if not chunk.strip():
+                continue
+            msg = await bot.send_message(
+                chat_id=chat_id,
+                text=chunk,
+                reply_to_message_id=reply_to,
+                link_preview_options=_NO_PREVIEW,
+            )
+            ids.append(msg.message_id)
+        return ids
+
+    async def post(self, text: str, reply_to: int | None = None) -> int:
+        """Post to the primary configured chat; returns the first message id."""
+        chat_id = self.deps.settings.chat_ids[0]
+        ids = await self._send(self.app.bot, chat_id, text, reply_to)
+        if not ids:
+            raise ValueError("nothing to post after filtering")
+        return ids[0]
+
+    async def _reply(self, context, message, text, root, run_id=None) -> list[int]:
+        ids = await self._send(context.bot, message.chat_id, text, message.message_id)
+        for mid in ids:
+            self.deps.memory.record_bot_message(message.chat_id, mid, root, run_id)
+        return ids
+
+    # handlers
+    async def on_message(self, update, context) -> None:
+        if not is_allowed(update, self.deps.settings):
+            log.debug("ignored update from disallowed chat or user")
+            return
+        message = update.effective_message
+        if message is None or not message.text or not _addressed(message, context.bot):
+            return
+        if message.reply_to_message is not None:
+            await self.on_reply(update, context)
+        else:
+            await self.on_question(update, context)
+
+    def _root(self, message) -> str:
+        reply = message.reply_to_message
+        if reply is None:
+            return str(message.message_id)
+        known = self.deps.memory.bot_message(message.chat_id, reply.message_id)
+        return known[0] if known else str(reply.message_id)
+
+    async def on_question(self, update, context) -> None:
+        message = update.effective_message
+        await self._answer(message, context, _strip_mention(message.text, context.bot))
+
+    async def on_reply(self, update, context) -> None:
+        message = update.effective_message
+        text = _strip_mention(message.text, context.bot)
+        if _TRACK.match(text):
+            await self._track(message, context)
+        else:
+            await self._answer(message, context, text)
+
+    async def _declined(self, message, context, root: str) -> bool:
+        d = self.deps
+        if d.budget.mode(d.clock()) != "capped":
+            return False
+        if d.memory.mark_notice(message.chat_id, root, "capped"):
+            await self._reply(context, message, CAPPED_REPLY, root)
+        return True
+
+    async def _run(self, req: RunRequest):
+        return await asyncio.to_thread(self.deps.harness.run, req)
+
+    async def _answer(self, message, context, text: str) -> None:
+        d = self.deps
+        root = self._root(message)
+        if await self._declined(message, context, root):
+            return
+        history = d.memory.thread_history(message.chat_id, root)
+        try:
+            result = await self._run(RunRequest("question", text, history))
+        except Exception:
+            log.exception("question run failed")
+            await self._reply(context, message, RUN_FAILED, root)
+            return
+        d.memory.append_thread(message.chat_id, root, "user", text)
+        d.memory.append_thread(message.chat_id, root, "assistant", result.text)
+        await self._reply(context, message, result.text, root, result.run_id)
+        await self._maybe_warn(context)
+
+    async def _track(self, message, context) -> None:
+        d = self.deps
+        alert = d.memory.alert_by_message(message.reply_to_message.message_id)
+        root = self._root(message)
+        if alert is None:
+            await self._reply(context, message, TRACK_NOT_ALERT, root)
+            return
+        if alert.issue_url:
+            await self._reply(context, message, f"Already tracked: {alert.issue_url}", root)
+            return
+        if await self._declined(message, context, root):
+            return
+        prompt = (
+            f"Alert: {alert.summary}\n\n"
+            "File one GitHub issue for this alert, then reply with only the issue URL."
+        )
+        try:
+            result = await self._run(RunRequest("question", prompt, allow_issues=True))
+        except Exception:
+            log.exception("issue run failed")
+            await self._reply(context, message, RUN_FAILED, root)
+            return
+        found = _ISSUE_URL.search(result.text)
+        if found:
+            d.memory.link_issue(alert.id, found.group(0))
+        await self._reply(context, message, result.text, root, result.run_id)
+        await self._maybe_warn(context)
+
+    async def _maybe_warn(self, context) -> None:
+        d = self.deps
+        now = d.clock()
+        if d.budget.should_warn(now):
+            spent, cap = d.budget.spent(now), d.budget.monthly_usd
+            await self._send(
+                context.bot,
+                d.settings.chat_ids[0],
+                f"Model budget warning: ${spent:.2f} of ${cap:.2f} used this month.",
+                None,
+            )
+
+    async def on_status(self, update, context) -> None:
+        d = self.deps
+        if not is_allowed(update, d.settings):
+            log.debug("ignored /status from disallowed chat or user")
+            return
+        now = utc(d.clock())
+        runs = d.recorder.recent(500)
+
+        def line(r) -> str:
+            return f"#{r.id} {r.kind} {r.started_at[:16]} {r.stop_reason or 'running'}"
+
+        def last(kind):
+            return next((line(r) for r in runs if r.kind == kind), None)
+
+        day_ago = now - timedelta(hours=24)
+        errors = sum(
+            1
+            for r in runs
+            if r.error and datetime.fromisoformat(r.started_at) >= day_ago
+        )
+        month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        alerts, up, down = d.memory.alert_stats(month_start)
+        text = format_status(
+            StatusData(
+                spent=d.budget.spent(month_key(now)),
+                cap=d.budget.monthly_usd,
+                last_monitor=last("alert"),
+                last_review=last("review"),
+                recent_runs=[line(r) for r in runs[:5]],
+                errors_24h=errors,
+                alerts=alerts,
+                thumbs_up=up,
+                thumbs_down=down,
+            )
+        )
+        message = update.effective_message
+        await self._send(context.bot, message.chat_id, text, message.message_id)
+
+    async def on_reaction(self, update, context) -> None:
+        d = self.deps
+        if not is_allowed(update, d.settings):
+            log.debug("ignored reaction from disallowed chat or user")
+            return
+        reaction = update.message_reaction
+        chat_id, mid = reaction.chat.id, reaction.message_id
+        known = d.memory.bot_message(chat_id, mid)
+        if known is None and d.memory.alert_by_message(mid) is None:
+            return
+        run_id = known[1] if known else None
+        old = {getattr(r, "emoji", None) for r in reaction.old_reaction}
+        for r in reaction.new_reaction:
+            emoji = getattr(r, "emoji", None)
+            if emoji in old:
+                continue
+            if emoji == THUMBS_UP:
+                d.memory.add_feedback(str(mid), run_id, 1)
+            elif emoji == THUMBS_DOWN:
+                d.memory.add_feedback(str(mid), run_id, -1)
+
+
+def build_application(settings: Settings, deps: ChatDeps) -> Application:
+    """Build the polling application. Use ``run_polling(allowed_updates=ALLOWED_UPDATES)``."""
+    app = Application.builder().token(settings.telegram_token).build()
+    adapter = TelegramAdapter(deps)
+    adapter.app = app
+    app.bot_data["adapter"] = adapter
+    app.add_handler(CommandHandler("status", adapter.on_status))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, adapter.on_message))
+    app.add_handler(MessageReactionHandler(adapter.on_reaction))
+    return app
+
+
+async def post(app: Application, text: str, reply_to: int | None = None) -> int:
+    """Post a filtered, split message to the primary chat; returns the first message id."""
+    return await app.bot_data["adapter"].post(text, reply_to)

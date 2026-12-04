@@ -1,0 +1,261 @@
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+from telegram import MessageEntity, ReactionTypeEmoji
+
+from analyst.budget import Budget
+from analyst.chat import (
+    ALLOWED_UPDATES,
+    CAPPED_REPLY,
+    ChatDeps,
+    TRACK_NOT_ALERT,
+    build_application,
+    is_allowed,
+    post,
+)
+from analyst.harness.base import RunRequest, RunResult
+from analyst.memory import Memory
+from analyst.runs import RunRecorder
+from analyst.settings import Settings
+
+NOW = datetime(2026, 3, 10, 12, tzinfo=UTC)
+CHAT, USER, BOT_ID, BOT_NAME = -100, 7, 99, "analyst_bot"
+
+
+class FakeBot:
+    id, username = BOT_ID, BOT_NAME
+
+    def __init__(self):
+        self.sent = []
+
+    async def send_message(self, **kw):
+        self.sent.append(kw)
+        return SimpleNamespace(message_id=1000 + len(self.sent))
+
+
+class FakeHarness:
+    def __init__(self, text="the answer"):
+        self.requests, self.text = [], text
+
+    def run(self, req):
+        self.requests.append(req)
+        return RunResult(self.text, 0.1, False, run_id=5, stop_reason="end_turn")
+
+
+@pytest.fixture
+def settings():
+    return Settings(
+        telegram_token="123:abc", chat_ids=[CHAT], allowed_user_ids=[USER], _env_file=None
+    )
+
+
+@pytest.fixture
+def memory(tmp_path):
+    return Memory(tmp_path / "m.db")
+
+
+@pytest.fixture
+def fake_harness():
+    return FakeHarness()
+
+
+@pytest.fixture
+def deps(settings, demo_profile, memory, tmp_path, fake_harness):
+    return ChatDeps(
+        settings,
+        demo_profile,
+        fake_harness,
+        memory,
+        Budget(tmp_path / "m.db", demo_profile),
+        RunRecorder(tmp_path / "m.db"),
+        lambda: NOW,
+    )
+
+
+@pytest.fixture
+def app(settings, deps):
+    return build_application(settings, deps)
+
+
+@pytest.fixture
+def adapter(app):
+    return app.bot_data["adapter"]
+
+
+def ctx(bot=None):
+    return SimpleNamespace(bot=bot or FakeBot())
+
+
+def msg(text, mid=1, *, user=USER, chat=CHAT, mention=True, reply_to=None, reply_from=None):
+    text = f"@{BOT_NAME} {text}" if mention else text
+    entities = (
+        [MessageEntity(MessageEntity.MENTION, 0, len(BOT_NAME) + 1)] if mention else []
+    )
+    reply = None
+    if reply_to is not None:
+        reply = SimpleNamespace(message_id=reply_to, from_user=SimpleNamespace(id=reply_from or BOT_ID))
+    m = SimpleNamespace(
+        text=text, entities=entities, message_id=mid, chat_id=chat, reply_to_message=reply
+    )
+    return SimpleNamespace(
+        effective_chat=SimpleNamespace(id=chat),
+        effective_user=SimpleNamespace(id=user),
+        effective_message=m,
+    )
+
+
+def reaction(mid, new, old=(), user=USER, chat=CHAT):
+    r = SimpleNamespace(
+        chat=SimpleNamespace(id=chat),
+        message_id=mid,
+        new_reaction=[ReactionTypeEmoji(e) for e in new],
+        old_reaction=[ReactionTypeEmoji(e) for e in old],
+    )
+    return SimpleNamespace(
+        effective_chat=SimpleNamespace(id=chat),
+        effective_user=SimpleNamespace(id=user),
+        message_reaction=r,
+    )
+
+
+@pytest.fixture
+def capped_budget(deps):
+    with deps.budget._conn() as c:
+        c.execute(
+            "INSERT INTO budget_ledger (run_id, month, recorded_at, cost) VALUES (NULL,?,?,?)",
+            ("2026-03", NOW.isoformat(), deps.budget.monthly_usd + 1),
+        )
+    return deps.budget
+
+
+@pytest.fixture
+def budget_over_ratio(deps):
+    amount = deps.budget.monthly_usd * deps.budget.warn_ratio + 0.01
+    with deps.budget._conn() as c:
+        c.execute(
+            "INSERT INTO budget_ledger (run_id, month, recorded_at, cost) VALUES (NULL,?,?,?)",
+            ("2026-03", NOW.isoformat(), amount),
+        )
+    return deps.budget
+
+
+def test_allowlist(settings):
+    assert is_allowed(msg("x"), settings)
+    assert not is_allowed(msg("x", user=8), settings)
+    assert not is_allowed(msg("x", chat=-5), settings)
+    assert not is_allowed(SimpleNamespace(effective_chat=None, effective_user=None), settings)
+    empty = Settings(telegram_token="1:a", chat_ids=[CHAT], _env_file=None)
+    assert not is_allowed(msg("x"), empty)
+
+
+def test_application_registers_handlers_and_reaction_updates(app):
+    kinds = {type(h).__name__ for h in app.handlers[0]}
+    assert {"CommandHandler", "MessageHandler", "MessageReactionHandler"} <= kinds
+    assert "message_reaction" in ALLOWED_UPDATES
+
+
+async def test_disallowed_chat_or_user_ignored(adapter, fake_harness, caplog):
+    c = ctx()
+    with caplog.at_level("DEBUG", logger="analyst.chat"):
+        await adapter.on_message(msg("hi", user=8), c)
+        await adapter.on_message(msg("hi", chat=-5), c)
+        await adapter.on_status(msg("/status", user=8), c)
+        await adapter.on_reaction(reaction(1, ["\U0001F44D"], user=8), c)
+    assert c.bot.sent == [] and fake_harness.requests == []
+    assert len([r for r in caplog.records if r.levelname == "DEBUG"]) == 4
+
+
+async def test_unaddressed_message_ignored(adapter, fake_harness):
+    c = ctx()
+    await adapter.on_message(msg("hi all", mention=False), c)
+    assert c.bot.sent == [] and fake_harness.requests == []
+
+
+async def test_question_runs_and_keeps_thread(adapter, fake_harness, memory):
+    c = ctx()
+    await adapter.on_message(msg("how many users?", mid=10), c)
+    assert fake_harness.requests[0] == RunRequest("question", "how many users?", [])
+    sent = c.bot.sent[0]
+    assert sent["text"] == "the answer" and sent["reply_to_message_id"] == 10
+    assert sent["link_preview_options"].is_disabled
+    # a reply to the bot's answer continues the same thread
+    await adapter.on_message(msg("and last week?", mid=11, mention=False, reply_to=1001), c)
+    assert [t["role"] for t in fake_harness.requests[1].history] == ["user", "assistant"]
+    assert memory.bot_message(CHAT, 1001) == ("10", 5)
+
+
+async def test_capped_budget_declines_once_per_thread(adapter, fake_harness, capped_budget):
+    c = ctx()
+    await adapter.on_message(msg("q1", mid=10), c)
+    await adapter.on_message(msg("q2", mid=11, mention=False, reply_to=1001), c)
+    await adapter.on_message(msg("other", mid=20), c)
+    assert fake_harness.requests == []
+    assert [s["text"] for s in c.bot.sent] == [CAPPED_REPLY, CAPPED_REPLY]
+
+
+async def test_track_this_creates_issue_and_links(adapter, fake_harness, memory):
+    alert_id = memory.record_alert("fp", "500", "signups dropped 40%", NOW)
+    fake_harness.text = "Filed https://github.com/acme/notes/issues/12"
+    c = ctx()
+    await adapter.on_message(msg("Track This", mid=30, mention=False, reply_to=500), c)
+    req = fake_harness.requests[0]
+    assert req.kind == "question" and req.allow_issues
+    assert "signups dropped 40%" in req.content and "GitHub issue" in req.content
+    assert memory.alert_by_message("500").issue_url == "https://github.com/acme/notes/issues/12"
+    assert "issues/12" in c.bot.sent[0]["text"]
+    assert alert_id
+
+
+async def test_track_this_requires_alert(adapter, fake_harness):
+    c = ctx()
+    await adapter.on_message(msg("track this", mid=30, mention=False, reply_to=777), c)
+    assert fake_harness.requests == [] and c.bot.sent[0]["text"] == TRACK_NOT_ALERT
+
+
+async def test_status_makes_no_model_call(adapter, fake_harness, deps, memory):
+    run = deps.recorder.start("review", "v1", "m")
+    deps.recorder.finish(
+        run, input_tokens=1, output_tokens=1, cache_read=0, cache_write=0, cost=0.5,
+        iterations=1, tools=[], tool_errors=0, stop_reason="end_turn", error="boom",
+    )
+    memory.record_alert("fp", "500", "s", NOW)
+    memory.add_feedback("500", None, 1)
+    c = ctx()
+    await adapter.on_status(msg("/status", mention=False), c)
+    assert fake_harness.requests == []
+    text = c.bot.sent[0]["text"]
+    assert "Budget" in text and "review" in text and "end_turn" in text
+    assert "Alerts this month: 1 (\U0001F44D 1, \U0001F44E 0)" in text
+
+
+async def test_reaction_recorded(adapter, memory):
+    memory.record_bot_message(CHAT, 1001, "10", 5)
+    memory.record_alert("fp", "500", "s", NOW)
+    c = ctx()
+    await adapter.on_reaction(reaction(1001, ["\U0001F44E"]), c)
+    await adapter.on_reaction(reaction(500, ["\U0001F44D", "❤"], old=["❤"]), c)
+    await adapter.on_reaction(reaction(4242, ["\U0001F44D"]), c)  # not a bot message
+    await adapter.on_reaction(reaction(1001, ["\U0001F44E"], old=["\U0001F44E"]), c)  # unchanged
+    with memory._conn() as db:
+        rows = [tuple(r) for r in db.execute("SELECT message_id, run_id, value FROM feedback")]
+    assert rows == [("1001", 5, -1), ("500", None, 1)]
+
+
+async def test_warning_posted_once(adapter, fake_harness, budget_over_ratio):
+    c = ctx()
+    await adapter.on_message(msg("q1", mid=10), c)
+    await adapter.on_message(msg("q2", mid=20), c)
+    warnings = [s for s in c.bot.sent if "budget warning" in s["text"]]
+    assert len(warnings) == 1 and len(fake_harness.requests) == 2
+
+
+async def test_post_filters_and_splits(app, settings):
+    app.bot_data["adapter"].app = SimpleNamespace(bot=(bot := FakeBot()))
+    text = "see https://evil.example/x demo-internal-abc " + "word " * 1500
+    first = await post(app, text, reply_to=3)
+    assert first == 1001 and len(bot.sent) > 1
+    assert all(len(s["text"]) <= 4000 for s in bot.sent)
+    joined = " ".join(s["text"] for s in bot.sent)
+    assert "evil.example" not in joined and "demo-internal-abc" not in joined
+    assert all(s["link_preview_options"].is_disabled and s["chat_id"] == CHAT for s in bot.sent)

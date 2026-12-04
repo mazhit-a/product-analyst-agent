@@ -51,6 +51,19 @@ CREATE TABLE IF NOT EXISTS feedback (
     run_id INTEGER,
     value INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS bot_messages (
+    chat_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    root TEXT NOT NULL,
+    run_id INTEGER,
+    PRIMARY KEY (chat_id, message_id)
+);
+CREATE TABLE IF NOT EXISTS thread_notices (
+    chat_id TEXT NOT NULL,
+    root TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    PRIMARY KEY (chat_id, root, kind)
+);
 """
 
 
@@ -225,3 +238,47 @@ class Memory:
                 "INSERT INTO feedback (message_id, run_id, value) VALUES (?,?,?)",
                 (str(message_id), run_id, value),
             )
+
+    # bot messages, once-per-thread notices and alert statistics (chat adapter)
+    def record_bot_message(
+        self, chat_id: str, message_id: str, root: str, run_id: int | None = None
+    ) -> None:
+        with self._conn() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO bot_messages (chat_id, message_id, root, run_id)"
+                " VALUES (?,?,?,?)",
+                (str(chat_id), str(message_id), str(root), run_id),
+            )
+
+    def bot_message(self, chat_id: str, message_id: str) -> tuple[str, int | None] | None:
+        """``(thread root, run id)`` of a message the bot posted, or None."""
+        with self._conn() as c:
+            row = c.execute(
+                "SELECT root, run_id FROM bot_messages WHERE chat_id=? AND message_id=?",
+                (str(chat_id), str(message_id)),
+            ).fetchone()
+        return (row["root"], row["run_id"]) if row else None
+
+    def mark_notice(self, chat_id: str, root: str, kind: str) -> bool:
+        """Record that a notice was sent in a thread; True only the first time."""
+        with self._conn() as c:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO thread_notices (chat_id, root, kind) VALUES (?,?,?)",
+                (str(chat_id), str(root), kind),
+            )
+            return cur.rowcount == 1
+
+    def alert_stats(self, since: datetime) -> tuple[int, int, int]:
+        """``(alerts, thumbs up, thumbs down)`` for alerts created at or after ``since``."""
+        with self._conn() as c:
+            n = c.execute(
+                "SELECT COUNT(*) FROM alerts WHERE created_at>=?", (iso(since),)
+            ).fetchone()[0]
+            rows = c.execute(
+                "SELECT f.value AS value, COUNT(*) AS n FROM feedback f"
+                " JOIN alerts a ON a.message_id=f.message_id AND a.created_at>=?"
+                " GROUP BY f.value",
+                (iso(since),),
+            ).fetchall()
+        counts = {r["value"]: r["n"] for r in rows}
+        return n, counts.get(1, 0), counts.get(-1, 0)
