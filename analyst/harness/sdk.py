@@ -8,6 +8,7 @@ self-contained (full history every turn) instead of the server-held message
 thread the runner uses by default.
 """
 
+import logging
 from datetime import UTC, datetime
 from typing import Any, Callable
 
@@ -20,7 +21,19 @@ from analyst.profile import Profile
 from analyst.runs import RunRecorder
 from analyst.scrub import outgoing_filter
 
+log = logging.getLogger(__name__)
+
 MAX_TOKENS = 16000
+WRAP_UP_MAX_TOKENS = 4000
+WRAP_UP_EVIDENCE_CHARS = 40000  # total tool output handed to the wrap-up call
+WRAP_UP_ITEM_CHARS = 3000       # per tool result
+WRAP_UP_INSTRUCTION = (
+    "You were investigating the request above with tools and reached this run's {which}, "
+    "so no more tool calls are possible. Below is what the tools returned, oldest first "
+    "(long results are cut). Write the best answer you can now, in the usual message "
+    "format: what the evidence establishes, what is still unclear, and the one check "
+    "that would settle it. Do not guess beyond the evidence."
+)
 DECLINED_TEXT = "I declined this request. Please rephrase it or ask the team directly."
 
 
@@ -101,6 +114,21 @@ def _messages(req: RunRequest) -> list[dict]:
     return out
 
 
+def _wrap_up_evidence(results: list[tuple[str, str]], notes: list[str]) -> str:
+    """Tool results (and the model's interim notes) cut to fit one final request."""
+    parts: list[str] = []
+    if notes:
+        parts.append("Your notes so far:\n" + "\n".join(f"- {n}" for n in notes))
+    if results:
+        per_item = max(500, min(WRAP_UP_ITEM_CHARS, WRAP_UP_EVIDENCE_CHARS // len(results)))
+        for i, (name, out) in enumerate(results, 1):
+            cut = out if len(out) <= per_item else out[:per_item] + "\n[... cut]"
+            parts.append(f"## Tool result {i}: {name}\n{cut}")
+    text = "\n\n".join(parts)
+    # Keep the newest evidence when the total is still too long.
+    return text if len(text) <= WRAP_UP_EVIDENCE_CHARS else "[... older results cut]\n" + text[-WRAP_UP_EVIDENCE_CHARS:]
+
+
 def _text_of(message: Any) -> str:
     return "".join(
         getattr(b, "text", "") for b in (message.content or []) if getattr(b, "type", "") == "text"
@@ -144,14 +172,36 @@ class SdkHarness:
             kwargs["fallbacks"] = self.config.fallbacks
         return kwargs
 
+    def wrap_up_kwargs(self, req: RunRequest, which: str, evidence: str) -> dict:
+        """One request without tools that turns the gathered evidence into an answer."""
+        messages = _messages(req)
+        messages[-1]["content"] += (
+            "\n\n---\n" + WRAP_UP_INSTRUCTION.format(which=which) + "\n\n" + evidence
+        )
+        kwargs: dict[str, Any] = dict(
+            model=self.config.model,
+            max_tokens=WRAP_UP_MAX_TOKENS,
+            system=[{"type": "text", "text": self.system_prompt,
+                     "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
+            messages=messages,
+            output_config={"effort": "low"},
+        )
+        if self.config.fallbacks is not None:
+            kwargs["betas"] = [FALLBACK_BETA]
+            kwargs["fallbacks"] = self.config.fallbacks
+        return kwargs
+
     def run(self, req: RunRequest) -> RunResult:
         limits, effort = self.config.select(req.kind, req.capped)
         tools_called: list[str] = []
         tool_errors = 0
+        results: list[tuple[str, str]] = []
+        notes: list[str] = []
 
         def on_result(name: str, out: str) -> None:
             nonlocal tool_errors
             tools_called.append(name)
+            results.append((name, out))
             if out.startswith("ERROR:"):
                 tool_errors += 1
 
@@ -164,6 +214,14 @@ class SdkHarness:
         last_stop: str | None = None
         stop_reason: str | None = None
         stopped_early = False
+
+        def add_usage(usage: Any) -> None:
+            nonlocal cost
+            totals["input_tokens"] += getattr(usage, "input_tokens", 0) or 0
+            totals["output_tokens"] += getattr(usage, "output_tokens", 0) or 0
+            totals["cache_read"] += getattr(usage, "cache_read_input_tokens", 0) or 0
+            totals["cache_write"] += getattr(usage, "cache_creation_input_tokens", 0) or 0
+            cost += self.budget.record(usage, run_id, self.now(), self.config.prices)
 
         def finish(error: str | None = None) -> None:
             self.recorder.finish(
@@ -180,14 +238,13 @@ class SdkHarness:
             try:
                 for message in runner:
                     iterations += 1
-                    usage = message.usage
-                    totals["input_tokens"] += getattr(usage, "input_tokens", 0) or 0
-                    totals["output_tokens"] += getattr(usage, "output_tokens", 0) or 0
-                    totals["cache_read"] += getattr(usage, "cache_read_input_tokens", 0) or 0
-                    totals["cache_write"] += getattr(usage, "cache_creation_input_tokens", 0) or 0
-                    cost += self.budget.record(usage, run_id, self.now(), self.config.prices)
+                    add_usage(message.usage)
                     last_stop = message.stop_reason
-                    last_text = _text_of(message) or last_text
+                    turn_text = _text_of(message)
+                    if turn_text:
+                        last_text = turn_text
+                        if last_stop == "tool_use":
+                            notes.append(turn_text)
                     if last_stop != "tool_use":
                         continue
                     # Stop here, before the runner executes this turn's tool calls
@@ -217,9 +274,20 @@ class SdkHarness:
             elif stopped_early:
                 which = {"cost_limit": "cost limit", "max_iterations": "step limit"}.get(
                     stop_reason, "output length limit")
-                note = (f"(I stopped at this run's {which} before finishing; "
-                        "this may be incomplete. Ask me to continue on a narrower question.)")
-                text = f"{last_text}\n\n{note}" if last_text else note
+                answer = ""
+                if stop_reason in ("cost_limit", "max_iterations") and not req.capped:
+                    answer = self._wrap_up(req, which, _wrap_up_evidence(results, notes),
+                                           add_usage)
+                    if answer:
+                        iterations += 1
+                if answer:
+                    note = (f"(I reached this run's {which}, so this answer uses only what I "
+                            "found so far. Ask me to dig into one part of it.)")
+                    text = f"{answer}\n\n{note}"
+                else:
+                    note = (f"(I stopped at this run's {which} before finishing; "
+                            "this may be incomplete. Ask me to continue on a narrower question.)")
+                    text = f"{last_text}\n\n{note}" if last_text else note
             else:
                 text = last_text
         except BaseException as exc:
@@ -237,3 +305,16 @@ class SdkHarness:
             tools_called=tools_called,
             stop_reason=stop_reason,
         )
+
+    def _wrap_up(self, req: RunRequest, which: str, evidence: str,
+                 add_usage: Callable[[Any], None]) -> str:
+        """Best-effort final answer from the evidence; "" when it fails or declines."""
+        try:
+            message = self.client.beta.messages.create(**self.wrap_up_kwargs(req, which, evidence))
+        except Exception:
+            log.warning("wrap-up call failed", exc_info=True)
+            return ""
+        add_usage(message.usage)
+        if message.stop_reason == "refusal":
+            return ""
+        return _text_of(message)

@@ -69,7 +69,10 @@ in `memory.db` per calendar month from token usage and the configuration's price
 - At the cap: questions are declined once per thread (alerts continue; questions
   resume next month); alerts run at the reduced `capped_alert_effort` and
   `[capped_alert_limits]` of the harness configuration; the weekly review is skipped.
-- Each run also has its own iteration and cost limit per kind.
+- Each run also has its own iteration and cost limit per kind. A run that reaches
+  either limit makes one more request without tools (low effort, at most 4,000 output
+  tokens, about 40,000 characters of the tool results) that writes the best answer from
+  what it found, marked as partial. Runs at the monthly cap skip this step.
 - Evals never count against this budget.
 
 ## Logs and redaction

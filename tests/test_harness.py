@@ -70,7 +70,16 @@ class FakeClient:
         self.calls = []
         self.tool_results = []
         self.served = 0
-        self.beta = SimpleNamespace(messages=SimpleNamespace(tool_runner=self._tool_runner))
+        self.wrap_ups = []
+        self.wrap_up_reply = text_msg("best answer so far")
+        self.beta = SimpleNamespace(messages=SimpleNamespace(tool_runner=self._tool_runner,
+                                                             create=self._create))
+
+    def _create(self, **kwargs):
+        self.wrap_ups.append(kwargs)
+        if isinstance(self.wrap_up_reply, Exception):
+            raise self.wrap_up_reply
+        return self.wrap_up_reply
 
     def _tool_runner(self, **kwargs):
         self.calls.append(kwargs)
@@ -282,7 +291,40 @@ def test_run_stops_at_per_run_cost_limit(harness, fake_client, recorder):
     assert r.stopped_early and r.cost_usd <= 1.00 + 0.40
     assert fake_client.served == 3
     assert recorder.get(r.run_id).stop_reason == "cost_limit"
-    assert "digging" in r.text and "limit" in r.text
+    assert r.text.startswith("best answer so far") and "cost limit" in r.text
+
+
+def test_limit_wrap_up_gets_evidence_and_no_tools(harness, fake_client, recorder):
+    fake_client.script_tool_calls_forever(cost_per_turn=0.0001)
+    r = harness.run(RunRequest("followup", "why does X fail?"))
+    assert len(fake_client.wrap_ups) == 1
+    kw = fake_client.wrap_ups[0]
+    assert "tools" not in kw and kw["output_config"] == {"effort": "low"}
+    prompt = kw["messages"][-1]["content"]
+    assert "why does X fail?" in prompt and "step limit" in prompt
+    assert "Tool result 1: memory_search" in prompt and "digging" in prompt
+    assert r.text.startswith("best answer so far") and "step limit" in r.text
+    rec = recorder.get(r.run_id)
+    assert rec.iterations == 7 and rec.stop_reason == "max_iterations"
+
+
+def test_limit_wrap_up_failure_falls_back_to_note(harness, fake_client):
+    fake_client.wrap_up_reply = RuntimeError("api down")
+    fake_client.script_tool_calls_forever(cost_per_turn=0.0001)
+    r = harness.run(RunRequest("followup", "dig"))
+    assert r.stopped_early and "digging" in r.text and "Ask me to continue" in r.text
+
+
+def test_capped_run_skips_wrap_up(harness, fake_client):
+    fake_client.script_tool_calls_forever(cost_per_turn=0.0001)
+    harness.run(RunRequest("alert", "signal", capped=True))
+    assert fake_client.wrap_ups == []
+
+
+def test_wrap_up_evidence_is_bounded():
+    from analyst.harness.sdk import WRAP_UP_EVIDENCE_CHARS, _wrap_up_evidence
+    text = _wrap_up_evidence([("code_read", "x" * 50_000)] * 40, ["note"])
+    assert len(text) <= WRAP_UP_EVIDENCE_CHARS + 100 and "[... cut]" in text
 
 
 def test_run_stops_at_iteration_limit(harness, fake_client, recorder):
@@ -441,7 +483,9 @@ def test_real_sdk_runner_iteration_limit_skips_final_tool_calls(demo_profile, bu
     r = SdkHarness(config, demo_profile, budget, recorder, client).run(
         RunRequest("followup", "x"))
     limit = config.limits["followup"].max_iterations
-    assert len(requests) == limit
+    # the limit's requests plus one wrap-up request, which offers no tools
+    assert len(requests) == limit + 1
+    assert "tools" not in requests[-1]
     assert r.stopped_early and r.stop_reason == "max_iterations"
     assert len(r.tools_called) == limit - 1
     assert len(Memory(mem_path).search_findings("side effect", 50)) == limit - 1
