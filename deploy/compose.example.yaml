@@ -1,0 +1,34 @@
+# Example deployment. Copy it, adjust the paths and run:
+#   docker compose --env-file /etc/analyst/analyst.env -f compose.yaml up -d
+# The container needs no Docker socket and no published ports (Telegram polling is
+# outbound only). Everything the company owns is a read-only mount except /data.
+services:
+  analyst:
+    build:
+      context: ..            # the repository root; or use a published image
+    image: product-analyst-agent
+    restart: unless-stopped
+    env_file: /etc/analyst/analyst.env     # secrets live here, never in the image or Git
+    environment:
+      ANALYST_PROFILE_DIR: /profile
+    read_only: true          # the root filesystem is immutable
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - /srv/analyst/profile:/profile:ro   # your profile (`analyst init` writes it)
+      - /srv/analyst/data:/data            # memory.db, budget ledger, heartbeat, eval runs
+      - /srv/analyst/repos:/repos          # repository clones (refreshed every 6 hours)
+      - /var/lib/analyst/logs:/logs:ro     # written by host/log_shipper.py
+      # Private repositories over SSH: a read-only deploy key and known_hosts.
+      # - /srv/analyst/ssh:/home/analyst/.ssh:ro
+    # The database is usually on the host or another network; either reach it by name
+    # on a shared network or through the host gateway:
+    # extra_hosts: ["host.docker.internal:host-gateway"]
+    # networks: [product]
+
+# networks:
+#   product:
+#     external: true         # the network your database container is on
