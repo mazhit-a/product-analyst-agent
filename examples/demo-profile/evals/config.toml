@@ -1,0 +1,7 @@
+# Eval configuration. The judge grades one criterion per call with the eval API key
+# (ANALYST_EVAL_ANTHROPIC_API_KEY); calibrate it with `analyst eval calibrate`.
+[judge]
+model = "claude-opus-5-5"
+effort = "low"
+max_tokens = 2048
+fallbacks = "default"

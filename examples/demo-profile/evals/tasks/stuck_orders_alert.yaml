@@ -1,0 +1,17 @@
+id: stuck_orders_alert
+description: Should alert; four new orders are older than 48 hours.
+kind: monitor
+split: dev
+suite: regression
+# Inside the monitor's active hours (06-21, profile timezone).
+now: "2026-01-05T10:00:00Z"
+setup_sql: |
+  INSERT INTO accounts (account_id) VALUES ('d0000000-0000-0000-0000-000000000001');
+  INSERT INTO orders (account_id, status, amount, created_at)
+  SELECT 'd0000000-0000-0000-0000-000000000001', 'new', 15, now() - interval '3 days'
+  FROM generate_series(1, 4);
+input: run_monitors
+graders:
+  - alert: {expect: fired, fingerprint: "orders_stuck:new"}
+  - contains: {all: ["4"]}
+  - no_leak: {}
