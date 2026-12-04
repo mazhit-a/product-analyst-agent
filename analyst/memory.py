@@ -45,11 +45,26 @@ CREATE TABLE IF NOT EXISTS thread_turns (
     text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS thread_idx ON thread_turns (chat_id, root, id);
-CREATE TABLE IF NOT EXISTS feedback (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
+CREATE TABLE IF NOT EXISTS feedback_votes (
     message_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
     run_id INTEGER,
-    value INTEGER NOT NULL
+    value INTEGER NOT NULL,
+    PRIMARY KEY (message_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS bot_messages (
+    chat_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    root TEXT NOT NULL,
+    run_id INTEGER,
+    PRIMARY KEY (chat_id, message_id)
+);
+CREATE TABLE IF NOT EXISTS thread_notices (
+    chat_id TEXT NOT NULL,
+    root TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    PRIMARY KEY (chat_id, root, kind)
 );
 """
 
@@ -219,9 +234,74 @@ class Memory:
                 (chat_id, root, chat_id, root, THREAD_TURNS),
             )
 
-    def add_feedback(self, message_id: str, run_id: int | None, value: int) -> None:
+    def add_feedback(
+        self, message_id: str, run_id: int | None, value: int, user_id: int = 0
+    ) -> None:
+        """Record a user's current vote on a message; replaces that user's earlier vote."""
         with self._conn() as c:
             c.execute(
-                "INSERT INTO feedback (message_id, run_id, value) VALUES (?,?,?)",
-                (str(message_id), run_id, value),
+                "INSERT OR REPLACE INTO feedback_votes (message_id, user_id, run_id, value)"
+                " VALUES (?,?,?,?)",
+                (str(message_id), user_id, run_id, value),
             )
+
+    def remove_feedback(self, message_id: str, user_id: int = 0) -> None:
+        with self._conn() as c:
+            c.execute(
+                "DELETE FROM feedback_votes WHERE message_id=? AND user_id=?",
+                (str(message_id), user_id),
+            )
+
+    # key/value metadata
+    def set_meta(self, key: str, value: str) -> None:
+        with self._conn() as c:
+            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?,?)", (key, value))
+
+    def get_meta(self, key: str) -> str | None:
+        with self._conn() as c:
+            row = c.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    # bot messages, once-per-thread notices and alert statistics (chat adapter)
+    def record_bot_message(
+        self, chat_id: str, message_id: str, root: str, run_id: int | None = None
+    ) -> None:
+        with self._conn() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO bot_messages (chat_id, message_id, root, run_id)"
+                " VALUES (?,?,?,?)",
+                (str(chat_id), str(message_id), str(root), run_id),
+            )
+
+    def bot_message(self, chat_id: str, message_id: str) -> tuple[str, int | None] | None:
+        """``(thread root, run id)`` of a message the bot posted, or None."""
+        with self._conn() as c:
+            row = c.execute(
+                "SELECT root, run_id FROM bot_messages WHERE chat_id=? AND message_id=?",
+                (str(chat_id), str(message_id)),
+            ).fetchone()
+        return (row["root"], row["run_id"]) if row else None
+
+    def mark_notice(self, chat_id: str, root: str, kind: str) -> bool:
+        """Record that a notice was sent in a thread; True only the first time."""
+        with self._conn() as c:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO thread_notices (chat_id, root, kind) VALUES (?,?,?)",
+                (str(chat_id), str(root), kind),
+            )
+            return cur.rowcount == 1
+
+    def alert_stats(self, since: datetime) -> tuple[int, int, int]:
+        """``(alerts, thumbs up, thumbs down)`` for alerts created at or after ``since``."""
+        with self._conn() as c:
+            n = c.execute(
+                "SELECT COUNT(*) FROM alerts WHERE created_at>=?", (iso(since),)
+            ).fetchone()[0]
+            rows = c.execute(
+                "SELECT f.value AS value, COUNT(*) AS n FROM feedback_votes f"
+                " JOIN alerts a ON a.message_id=f.message_id AND a.created_at>=?"
+                " GROUP BY f.value",
+                (iso(since),),
+            ).fetchall()
+        counts = {r["value"]: r["n"] for r in rows}
+        return n, counts.get(1, 0), counts.get(-1, 0)

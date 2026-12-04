@@ -62,3 +62,21 @@ def test_feedback_and_persistence(tmp_path):
     m.add_feedback("m1", 3, 1)
     m.add_feedback("m1", None, -1)
     Memory(tmp_path / "analyst.db").add_finding("k", "s", "e")  # reopen is safe
+
+
+def test_meta_roundtrip(tmp_path):
+    m = Memory(tmp_path / "analyst.db")
+    assert m.get_meta("k") is None
+    m.set_meta("k", "a")
+    m.set_meta("k", "b")
+    assert m.get_meta("k") == "b"
+
+
+def test_feedback_upserts_per_user(tmp_path):
+    m = Memory(tmp_path / "analyst.db")
+    m.add_feedback("m1", None, 1, user_id=1)
+    m.add_feedback("m1", None, -1, user_id=1)
+    m.add_feedback("m1", None, 1, user_id=2)
+    m.remove_feedback("m1", 2)
+    with m._conn() as c:
+        assert [tuple(r) for r in c.execute("SELECT user_id, value FROM feedback_votes")] == [(1, -1)]
