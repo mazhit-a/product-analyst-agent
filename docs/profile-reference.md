@@ -41,7 +41,9 @@ files and cannot be set in `profile.toml`.
 | `schedule.monitor_interval_min` | `5` | Minutes between monitor passes (1 or more). Keep it at 60 or less: the heartbeat is written after each pass, and the watchdog and container healthcheck treat a heartbeat older than 60 minutes as silent |
 | `schedule.review_weekday` | `0` | Weekday of the weekly review, `0` = Monday through `6` = Sunday |
 | `schedule.review_hour` | `9` | Hour (0-23, in `timezone`) of the weekly review |
+| `schedule.review_minute` | `0` | Minute (0-59) of the weekly review |
 | `schedule.followup_hour` | `10` | Hour (0-23, in `timezone`) of the daily follow-up |
+| `schedule.followup_minute` | `0` | Minute (0-59) of the daily follow-up check |
 | `budget.monthly_usd` | `100.0` | Monthly model spend cap; see [operations](operations.md#budget) |
 | `budget.warn_ratio` | `0.8` | One warning per month when spend first reaches this share of the cap |
 | `harness.deployed` | `"default"` | Name of the `harness/<name>.toml` used in production |

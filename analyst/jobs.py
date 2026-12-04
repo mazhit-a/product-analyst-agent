@@ -388,12 +388,16 @@ def register_jobs(job_queue, jobs: Jobs, profile) -> None:
     for label, hour in (("review_hour", s.review_hour), ("followup_hour", s.followup_hour)):
         if not 0 <= hour <= 23:
             raise ValueError(f"schedule.{label} must be 0-23, got {hour}")
+    for label, minute in (("review_minute", s.review_minute),
+                          ("followup_minute", s.followup_minute)):
+        if not 0 <= minute <= 59:
+            raise ValueError(f"schedule.{label} must be 0-59, got {minute}")
     if s.monitor_interval_min < 1:
         raise ValueError("schedule.monitor_interval_min must be at least 1")
     job_queue.run_repeating(jobs.monitor, interval=timedelta(minutes=s.monitor_interval_min),
                             first=10, name="monitor")
-    job_queue.run_daily(jobs.review, time=time(s.review_hour, tzinfo=tz),
+    job_queue.run_daily(jobs.review, time=time(s.review_hour, s.review_minute, tzinfo=tz),
                         days=ptb_days(s.review_weekday), name="review", job_kwargs=_GRACE)
-    job_queue.run_daily(jobs.followup, time=time(s.followup_hour, tzinfo=tz), name="followup",
+    job_queue.run_daily(jobs.followup, time=time(s.followup_hour, s.followup_minute, tzinfo=tz), name="followup",
                         job_kwargs=_GRACE)
     job_queue.run_repeating(jobs.refresh, interval=REFRESH_INTERVAL, first=0, name="refresh")

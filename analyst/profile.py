@@ -83,7 +83,9 @@ class ScheduleConfig(_Section):
     monitor_interval_min: int = 5
     review_weekday: int = 0
     review_hour: int = 9
+    review_minute: int = 0
     followup_hour: int = 10
+    followup_minute: int = 0
 
 
 class BudgetConfig(_Section):

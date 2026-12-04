@@ -350,6 +350,25 @@ def test_register_jobs_follows_profile_schedule(deps, poster, demo_profile):
         assert by_name[name][4]["job_kwargs"] == {"misfire_grace_time": 3600}
 
 
+
+def test_register_jobs_uses_review_minute(deps, poster, demo_profile):
+    job, _ = make_jobs(deps, poster)
+    demo_profile.schedule.review_weekday = 4
+    demo_profile.schedule.review_hour = 12
+    demo_profile.schedule.review_minute = 43
+    q = FakeJobQueue()
+    jobs.register_jobs(q, job, demo_profile)
+    review = {c[1]: c for c in q.calls}["review"]
+    assert (review[2].hour, review[2].minute) == (12, 43)
+    assert review[3] == (5,)  # profile Friday (4) is PTB day 5
+
+
+def test_register_jobs_rejects_bad_minute(deps, poster, demo_profile):
+    job, _ = make_jobs(deps, poster)
+    demo_profile.schedule.review_minute = 60
+    with pytest.raises(ValueError, match="review_minute must be 0-59"):
+        jobs.register_jobs(FakeJobQueue(), job, demo_profile)
+
 # --- CLI: init and check-profile (no database) ------------------------------------
 
 @pytest.fixture

@@ -166,6 +166,9 @@ def _static_checks(profile: Profile, include_evals: bool = True) -> list[str]:
     for name in ("review_hour", "followup_hour"):
         if not 0 <= getattr(s, name) <= 23:
             errors.append(f"profile.toml: field schedule.{name}: expected 0-23")
+    for name in ("review_minute", "followup_minute"):
+        if not 0 <= getattr(s, name) <= 59:
+            errors.append(f"profile.toml: field schedule.{name}: expected 0-59")
     if s.monitor_interval_min < 1:
         errors.append("profile.toml: field schedule.monitor_interval_min: expected at least 1")
     elif s.monitor_interval_min > 60:

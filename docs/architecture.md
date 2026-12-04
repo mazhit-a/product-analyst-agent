@@ -46,7 +46,7 @@ before the model sees them. Which tools a configuration offers is its `tool_set`
 | --- | --- | --- |
 | `question` | A message in the team chat | Answer with evidence and caveats |
 | `alert` | An urgent monitor signal | Investigated alert: severity, evidence with sample sizes, probable cause, numbered actions, a "check again" condition |
-| `review` | Weekly (`schedule.review_weekday`, `schedule.review_hour`) | Weekly product review |
+| `review` | Weekly (`schedule.review_weekday`, `schedule.review_hour`, `schedule.review_minute`) | Weekly product review |
 | `followup` | Daily (`schedule.followup_hour`) | Checks whether earlier recommendations moved their metric |
 
 Each kind has its own effort and limits in the harness configuration.

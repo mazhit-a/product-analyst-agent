@@ -37,6 +37,7 @@ default_repo = ""
 monitor_interval_min = 5
 review_weekday = 0         # 0 = Monday
 review_hour = 9            # local to `timezone`
+review_minute = 0
 followup_hour = 10
 
 [budget]
