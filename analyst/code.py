@@ -37,7 +37,9 @@ _DENIED_LONG = (
     "--receive-pack",
     "--orderfile",
     "--no-index",
+    "--help",
 )
+MAX_LINE_CHARS = 500
 # Short options permitted for history commands; everything else (notably -c, -o,
 # -O) is rejected.
 _ALLOWED_SHORT = re.compile(
@@ -134,6 +136,8 @@ def code_read(repo: str, path: str, start: int = 1, end: int | None = None) -> s
     if not target.is_file():
         raise FileNotFoundError(f"not a file: {path}")
     start = max(1, int(start))
+    if end is not None and int(end) < start:
+        raise ValueError(f"end ({end}) is before start ({start})")
     stop = start + MAX_LINES - 1 if end is None else min(int(end), start + MAX_LINES - 1)
     out = []
     with target.open("r", encoding="utf-8", errors="replace") as fh:
@@ -143,7 +147,10 @@ def code_read(repo: str, path: str, start: int = 1, end: int | None = None) -> s
             if no > stop:
                 out.append(f"[truncated at line {stop}]")
                 break
-            out.append(f"{no}: {line.rstrip(chr(10)).rstrip(chr(13))}")
+            text = line.rstrip("\n").rstrip("\r")
+            if len(text) > MAX_LINE_CHARS:
+                text = text[:MAX_LINE_CHARS] + "…"
+            out.append(f"{no}: {text}")
     return "\n".join(out)
 
 
@@ -153,6 +160,9 @@ def _check_history_args(args: list[str]) -> None:
     for arg in args[1:]:
         if arg == "--":
             break
+        if args[0] == "blame" and arg.startswith("-S"):
+            # blame -S reads a revisions file from an arbitrary path
+            raise PermissionError(f"option not allowed for blame: {arg}")
         if arg == "-" or not arg.startswith("-"):
             continue
         if arg.startswith("--"):

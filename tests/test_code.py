@@ -86,7 +86,8 @@ def test_code_history_rejects_other_subcommands(repo):
         ["log", "--output=/tmp/x"], ["log", "--out=/tmp/x"], ["log", "--ext-diff"],
         ["show", "--textconv"], ["log", "-c"], ["log", "-o", "x"], ["log", "-Ox"],
         ["log", "--exec=sh"], ["blame", "--contents", "x", "app.py"],
-        ["log", "--git-dir=/tmp"],
+        ["log", "--git-dir=/tmp"], ["blame", "-S/etc/passwd", "app.py"],
+        ["blame", "-S", "/etc/passwd", "app.py"], ["log", "--help"], ["log", "-h"],
     ):
         with pytest.raises(PermissionError):
             code_history("demo", bad)
@@ -131,3 +132,15 @@ def test_refresh_reports_error(tmp_path):
     prof = make_profile(f"file://{tmp_path}/missing.git")
     configure(tmp_path / "repos", prof)
     assert refresh_repos(prof)["demo"].startswith("error")
+
+
+def test_pickaxe_allowed_for_log(repo):
+    assert "second commit" in code_history("demo", ["log", "--oneline", "-Sroute2"])
+
+
+def test_code_read_end_before_start_and_long_lines(repo):
+    with pytest.raises(ValueError):
+        code_read("demo", "app.py", start=5, end=2)
+    (repo / "wide.txt").write_text("x" * 2000 + "\n")
+    out = code_read("demo", "wide.txt")
+    assert len(out) < 520 and out.endswith("…")
